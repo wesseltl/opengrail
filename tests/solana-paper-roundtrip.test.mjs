@@ -1,0 +1,18 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {evaluateSolanaRoundTrip} from '../scripts/solana-paper-roundtrip.mjs';
+function fixtures() {
+  const baseMint = "1".repeat(32), tokenMint = "1".repeat(31)+"2";
+  const config={baseMint,tokenMint,initialCash:"10000",entryAmount:"4000",startAt:1000,endAt:10000,maxAgeMs:1000,maxImpactBps:300,slippageBps:100};
+  const buy={side:"BUY",intentAt:1100,observedAt:1200,receivedAt:1300,inputMint:baseMint,outputMint:tokenMint,inAmount:"4000",outAmount:"1000",minOutAmount:"980",liquidityCapIn:"5000",networkFeeBase:"10",tradeFeeIn:"12",impactBps:100,routeAvailable:true};
+  const sell={side:"SELL",intentAt:2000,observedAt:2100,receivedAt:2200,inputMint:tokenMint,outputMint:baseMint,inAmount:"990",outAmount:"4500",minOutAmount:"4400",liquidityCapIn:"1000",networkFeeBase:"10",tradeFeeIn:"3",impactBps:200,routeAvailable:true};
+  return {config,buy,sell};
+}
+test("same inventory sold; net costs and cash benchmark", () => (function(check){const {config,buy,sell}=fixtures();const r=evaluateSolanaRoundTrip(config,[buy,sell]);check(r.status,"CLOSED");check(r.closedTrades,1);check(r.inventory,"0");check(r.cash,"10435");check(r.netRealizedPnl,"435");check(r.excessPnlVsCash,"435");check(r.networkFeesBase,"20");check(r.maxDrawdown,null);})(assert.equal));
+test("unavailable exit retains inventory and no invented P&L", () => (function(check){const {config,buy,sell}=fixtures();const r=evaluateSolanaRoundTrip(config,[buy,{...sell,routeAvailable:false}]);check(r.status,"OPEN_UNVALUED");check(r.inventory,"990");check(r.cash,"5990");check(r.netRealizedPnl,null);check(r.audit[1].code,"UNEXECUTABLE_QUOTE");})(assert.equal));
+test("losing trade retained", () => (function(check){const {config,buy,sell}=fixtures();const r=evaluateSolanaRoundTrip(config,[buy,{...sell,outAmount:"3000",minOutAmount:"2900"}]);check(r.netRealizedPnl,"-1050");check(r.closedTrades,1);})(assert.equal));
+test("wrong mint, wrong amount and insufficient liquidity cannot sell", () => (function(check){const {config,buy,sell}=fixtures();for(const bad of [{inputMint:config.baseMint},{inAmount:"1000"},{liquidityCapIn:"989"}]){const r=evaluateSolanaRoundTrip(config,[buy,{...sell,...bad}]);check(r.inventory,"990");check(r.closedTrades,0);}})(assert.equal));
+test("stale, pre-intent, excessive slippage and duplicate receipt rejected", () => (function(check){const {config,buy,sell}=fixtures();for(const bad of [{intentAt:1000,observedAt:1100,receivedAt:2200},{observedAt:1999},{minOutAmount:"4490"},{receivedAt:1300}]){const r=evaluateSolanaRoundTrip(config,[buy,{...sell,...bad}]);check(r.closedTrades,0);check(r.inventory,"990");}})(assert.equal));
+test("atomic precision preserved beyond safe integer", () => (function(check){const {config,buy}=fixtures();const r=evaluateSolanaRoundTrip(config,[{...buy,outAmount:"123456789012345678901",minOutAmount:"1"}]);check(r.inventory,"122222221122222222111");})(assert.equal));
+test("cannot pay network fee before hypothetical exit", () => (function(check){const {config,buy,sell}=fixtures();const r=evaluateSolanaRoundTrip({...config,initialCash:"4010"},[buy,sell]);check(r.closedTrades,0);check(r.audit[1].code,"CASH_LIMIT");})(assert.equal));
+test("rejected exit can be followed by a fresh quote; no double sale", () => (function(check){const {config,buy,sell}=fixtures();const r=evaluateSolanaRoundTrip(config,[buy,{...sell,routeAvailable:false},{...sell,intentAt:2300,observedAt:2400,receivedAt:2500},{...sell,intentAt:2600,observedAt:2700,receivedAt:2800}]);check(r.closedTrades,1);check(r.audit[3].code,"POSITION_STATE");check(r.cash,"10435");})(assert.equal));
