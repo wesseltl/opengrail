@@ -67,3 +67,53 @@ test('substituted symlink journal and changed raw account evidence are rejected'
   assert.equal((await readPaperDashboard(directory)).status,'UNVERIFIED_EVIDENCE');await writeFile(path,raw);
   await rm(path);await symlink('attempt-002.jsonl',path);assert.equal((await readPaperDashboard(directory)).status,'UNVERIFIED_EVIDENCE');
 });
+
+test('loss followed by insufficient cash preserves the closed result and makes no second market request',async t=>{
+  const {directory,options,requests}=await setup(t,round(1,true));
+  const result=await runPaperWorker({...options,config:{...options.config,initialCash:'11000000'}});
+  assert.equal(result.reason,'ACCOUNT_STOP');assert.equal(result.attempted,2);
+  assert.deepEqual(result.lastResult,{status:'BLOCKED',reason:'INSUFFICIENT_CASH',attempts:1,qualification:'NONE'});
+  assert.equal(requests(),6);
+  const worker=join(directory,'worker.jsonl'),account=join(directory,'account','attempt-001.jsonl');
+  const before=await readFile(worker),evidence=await readFile(account);
+  const view=await readPaperDashboard(directory);
+  assert.equal(view.status,'RECONCILED_TERMINAL_MODEL');assert.equal(view.stopReason,'ACCOUNT_STOP');
+  assert.equal(view.accountStopReason,'INSUFFICIENT_CASH');assert.equal(view.metrics.closedTrades,1);
+  assert.equal(view.metrics.cash,'8944000');assert.equal(view.metrics.netRealizedPnl,'-2056000');
+  assert.equal(view.metrics.networkFeesLamports,'16000');assert.equal(view.metrics.inventory,'0');
+  assert.equal(view.metrics.sampledMaxDrawdownBps,1870);assert.equal(view.metrics.benchmarkPnl,'0');
+  assert.equal(view.attempts.length,1);assert.equal(view.liveness,'UNKNOWN');
+  const json=execFileSync(process.execPath,['scripts/solana-paper-dashboard.mjs',directory],{encoding:'utf8'});
+  assert.deepEqual(JSON.parse(json),view);
+  const html=execFileSync(process.execPath,['scripts/solana-paper-dashboard-html.mjs',directory],{encoding:'utf8'});
+  assert.match(html,/INSUFFICIENT_CASH/);assert.match(html,/-0\.002056000 SOL/);
+  assert.deepEqual(await readFile(worker),before);assert.deepEqual(await readFile(account),evidence);
+  assert.deepEqual(await readdir(join(directory,'account')),['attempt-001.jsonl']);
+});
+
+test('a forged insufficient-cash stop is rejected when verified cash can fund the next entry',async t=>{
+  const {directory,options}=await setup(t);await runPaperWorker(options);
+  const path=join(directory,'worker.jsonl');const records=(await readFile(path,'utf8')).trimEnd().split('\n').map(JSON.parse);
+  const fake={status:'BLOCKED',reason:'INSUFFICIENT_CASH',attempts:1,qualification:'NONE'};
+  records.at(-2).result=fake;records.at(-1).result.lastResult=fake;records.at(-1).result.reason='ACCOUNT_STOP';
+  await writeFile(path,records.map(x=>JSON.stringify(x)).join('\n')+'\n');
+  // Only a disposable synthetic journal is removed to construct the forgery.
+  await rm(join(directory,'account','attempt-002.jsonl'));
+  const view=await readPaperDashboard(directory);assert.equal(view.status,'UNVERIFIED_EVIDENCE');assert.equal(view.metrics,null);
+});
+
+test('an insufficient-cash stop still requires exact count, reason, and no extra account journal',async t=>{
+  const {directory,options}=await setup(t,round(1,true));
+  await runPaperWorker({...options,config:{...options.config,initialCash:'11000000'}});
+  const path=join(directory,'worker.jsonl'),raw=await readFile(path,'utf8');
+  const change=async patch=>{
+    const records=raw.trimEnd().split('\n').map(JSON.parse);
+    Object.assign(records.at(-2).result,patch);Object.assign(records.at(-1).result.lastResult,patch);
+    await writeFile(path,records.map(x=>JSON.stringify(x)).join('\n')+'\n');
+    const view=await readPaperDashboard(directory);assert.equal(view.status,'UNVERIFIED_EVIDENCE');assert.equal(view.metrics,null);
+  };
+  await change({attempts:2});await change({reason:'UNVERIFIED_JOURNAL'});
+  await writeFile(path,raw);
+  const account=join(directory,'account');await writeFile(join(account,'attempt-002.jsonl'),await readFile(join(account,'attempt-001.jsonl')),{mode:0o600});
+  const view=await readPaperDashboard(directory);assert.equal(view.status,'UNVERIFIED_EVIDENCE');assert.equal(view.metrics,null);
+});
