@@ -102,16 +102,17 @@ export async function runPaperAttempt({path,tokenMint,entryAmount,initialCash,fe
     return result;
   };
   const apply=async (pool,quote,side)=>{
-    const bridge=bridgeQuote({pool,quote,side,decisionAt:clock(),config});
+    const decisionAt=clock();
+    const bridge=bridgeQuote({pool,quote,side,decisionAt,config});
     if(bridge.status==='MODELLED_EVENT') {
       events.push(bridge.event);
       state=evaluateSolanaRoundTrip(config,events);
     }
-    await append({kind:'DECISION',side,bridge,state});
+    await append({kind:'DECISION',side,decisionAt,bridge,state});
     return bridge;
   };
   try {
-    await append({kind:'START',method:'solana-paper-quote-bridge-v5',rules:RULES,config,
+    await append({kind:'START',method:'solana-paper-quote-bridge-v6',rules:RULES,config,
       qualification:'NONE',sourceMode:fetcher===fetch&&clock===Date.now&&wait===delay?'PUBLIC_QUOTE_MODEL':'INJECTED_FIXTURE_OR_TRANSPORT'});
     const pool=await observe(poolRequest);
     if(pool.inspection.status!=='SCREENED_POOL_ONLY') return await finish('ENTRY_POOL_REJECTED');
@@ -122,6 +123,7 @@ export async function runPaperAttempt({path,tokenMint,entryAmount,initialCash,fe
     const buyAt=entry.event.receivedAt;
     await wait(RULES.holdMs);
     const exitIntent=clock();
+    await append({kind:'EXIT_INTENT',at:exitIntent});
     if(exitIntent<buyAt+RULES.holdMs||exitIntent>config.endAt) return await finish('EXIT_OUTSIDE_FROZEN_WINDOW');
     const exitPool=await observe(poolRequest);
     if(exitPool.inspection.status!=='SCREENED_POOL_ONLY') return await finish('EXIT_POOL_REJECTED');
