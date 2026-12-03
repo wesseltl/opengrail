@@ -51,7 +51,7 @@ export async function readPaperDashboard(directory) {
     check(same((await readdir(directory)).sort(),['account','worker.jsonl']));await privateDir(account);
     const files=(await readdir(account)).sort();check(files.length<=c.maxTicks&&files.every((f,i)=>f===name(i+1)));
     let cash=c.initialCash,inventory='0',closed=0,expectedMarks=0,acceptedMarks=0,fees=0n;
-    let peak=BigInt(cash),dd=0n,firstStart=null,lastAt=start.startedAt,lastResult=null,attempted=0,cancelled=false;
+    let peak=BigInt(cash),dd=0n,firstStart=null,lastAt=start.startedAt,lastResult=null,attempted=0,cancelled=false,cashBlocked=false;
     const attempts=[],equitySamples=[];
     const sample=s=>{const v=BigInt(s.equity);if(v>peak)peak=v;const d=((peak-v)*10000n+peak-1n)/peak;if(d>dd)dd=d;equitySamples.push(s);};
     for(let i=1;i<records.length-1;i+=2){
@@ -64,7 +64,17 @@ export async function readPaperDashboard(directory) {
         check(i+2===records.length-1&&same(result,{seq:i+2,kind:'TICK_CANCELLED',attempt:attempted+1,at:result.at}));
         cancelled=true;lastAt=result.at;break;
       }
-      attempted++;check(result.kind==='TICK_RESULT'&&attempted<=files.length);
+      attempted++;check(result.kind==='TICK_RESULT');
+      // A pre-entry balance refusal creates no attempt file. Reconcile only the
+      // exact deterministic refusal proved by all preceding closed journals.
+      if(result.result?.status==='BLOCKED'){
+        check(i+2===records.length-1&&attempted===files.length+1&&lastResult?.status==='ATTEMPT_RECORDED'&&
+          inventory==='0'&&BigInt(cash)<BigInt(c.entryAmount));
+        lastResult={status:'BLOCKED',reason:'INSUFFICIENT_CASH',attempts:files.length,qualification:'NONE'};
+        check(same(result,{seq:i+2,kind:'TICK_RESULT',attempt:attempted,at:result.at,result:lastResult}));
+        cashBlocked=true;lastAt=result.at;break;
+      }
+      check(attempted<=files.length);
       const evidence=await read(join(account,name(attempted))),replay=replayPaperJournal(evidence);
       check(replay.status==='VERIFIED_MODEL_RESULT');
       const r=replay.result,p=r.position,config=JSON.parse(evidence.split('\n',1)[0]).config;
@@ -84,18 +94,18 @@ export async function readPaperDashboard(directory) {
         cash:p.cash,inventory:p.inventory,netRealizedPnl:p.netRealizedPnl,networkFeesLamports:p.networkFeesBase,markStatus:r.mark?.status??null});
       lastAt=result.at;
     }
-    check(attempted===files.length);
+    check(attempted===files.length+(cashBlocked?1:0));
     const {reason,endedAt}=end.result;
     check(time(endedAt)&&endedAt>=lastAt);
     const permitted=cancelled?['STOP_REQUESTED','HORIZON_ADMISSION_STOP']:
-      lastResult?.status==='POSITION_QUARANTINED'?['ACCOUNT_STOP']:
+      cashBlocked||lastResult?.status==='POSITION_QUARANTINED'?['ACCOUNT_STOP']:
       lastResult?.result.position.status==='NO_ENTRY'?['NO_CLOSED_TRADE']:
       attempted===c.maxTicks?['STOP_REQUESTED','TICK_LIMIT']:['STOP_REQUESTED','HORIZON_ADMISSION_STOP'];
     check(permitted.includes(reason)&&same(end,{seq:records.length,kind:'END',result:{status:'STOPPED',reason,attempted,
       startedAt:start.startedAt,endedAt,sourceMode:start.sourceMode,qualification:'NONE',lastResult}}));
     check(raw===await read(worker)&&same(files,(await readdir(account)).sort()));
     return {status:'RECONCILED_TERMINAL_MODEL',liveness:'UNKNOWN',qualification:'NONE',sourceMode:start.sourceMode,
-      stopReason:reason,tokenMint:c.tokenMint,startedAt:start.startedAt,endedAt,metrics:{unit:'SOL_LAMPORTS',initialCash:c.initialCash,cash,inventory,
+      stopReason:reason,...(cashBlocked?{accountStopReason:'INSUFFICIENT_CASH'}:{}),tokenMint:c.tokenMint,startedAt:start.startedAt,endedAt,metrics:{unit:'SOL_LAMPORTS',initialCash:c.initialCash,cash,inventory,
         closedTrades:closed,netRealizedPnl:inventory==='0'?(BigInt(cash)-BigInt(c.initialCash)).toString():null,
         networkFeesLamports:fees.toString(),elapsedMs:endedAt-start.startedAt,maxDrawdown:null,sampledMaxDrawdownBps:acceptedMarks?Number(dd):null,
         expectedMarks,acceptedMarks,markCoverage:expectedMarks===0?'NO_OPENED_TRADES':expectedMarks===acceptedMarks?'SAMPLED_ONLY':'INCOMPLETE',
