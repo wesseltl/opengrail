@@ -89,3 +89,15 @@ test('no entry requires no mark and preserves no-trade evidence',async t=>{
   const {run,requests}=await setup(t);const a=await run({replies:[[]]});
   assert.equal(a.expectedMarks,0);assert.equal(a.acceptedMarks,0);assert.equal(a.markCoverage,'NO_OPENED_TRADES');assert.equal(requests(),1);
 });
+test('account drawdown carries a prior mark peak across attempts and reports net loss',async t=>{
+  const {run}=await setup(t);
+  const a=await run({replies:[pool,quote(true),pool,markQuote({outAmount:'14000000',otherAmountThreshold:'13800000'}),pool,quote(false)]});
+  assert.equal(a.cash,'20929000');
+  assert.equal(a.result.position.equitySamples[1].equity,'23914000');
+  const loss=quote(false,{outAmount:'8000000',otherAmountThreshold:'7800000'});
+  loss.routePlan[0].swapInfo.outAmount=loss.outAmount;
+  const b=await run({replies:[pool,quote(true),pool,markQuote(),pool,loss]});
+  assert.equal(b.closedTrades,2);assert.equal(b.cash,'18873000');
+  assert.equal(b.netRealizedPnl,'-1127000');assert.equal(b.cashBenchmarkPnl,'0');
+  assert.equal(b.sampledMaxDrawdownBps,2108);assert.equal(b.maxDrawdown,null);
+});
