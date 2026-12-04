@@ -99,6 +99,12 @@ export function inspectObservation(request, receipt, policy) {
       if(fee>upper) return reject("PLATFORM_FEE_CONTRADICTION");
     }
   }
+  // No taker was supplied. A named payer cannot be attributed to our synthetic
+  // account; do not model sponsored or ambiguous costs as its own debit.
+  // Absent/null payer metadata is still unverified, not proof of actual fees.
+  if(body.router==="metis"&&body.gasless===false&&
+     ["signatureFeePayer","prioritizationFeePayer","rentFeePayer"].some(k=>body[k]!=null))
+    return reject("UNBOUND_FEE_PAYER");
   // Only the non-gasless Metis path is modelled. A real swap needs at least
   // one signature (currently 5000 lamports); a lower quote-only estimate is
   // not proof of zero cost. Never invent a replacement or a paper fill.
