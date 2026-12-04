@@ -84,6 +84,14 @@ export function inspectObservation(request, receipt, policy) {
       // Ceiling is deliberately conservative about rounding of the total rate.
       const upper=(input*BigInt(body.feeBps)+9999n)/10000n;
       if(fee>=input||fee>upper) return reject("PLATFORM_FEE_CONTRADICTION");
+    } else if(body.feeMint===request.outputMint&&platform.feeMint===body.feeMint) {
+      // The quoted output is modelled as net of the included platform fee.
+      // Gross = net + total fee; solve the rate bound in OUTPUT atomic units.
+      const net=BigInt(body.outAmount),rate=BigInt(body.feeBps),fee=BigInt(platform.amount);
+      const denominator=10000n-rate;
+      if(denominator<=0n) return reject("PLATFORM_FEE_CONTRADICTION");
+      const upper=(net*rate+denominator-1n)/denominator;
+      if(fee>upper) return reject("PLATFORM_FEE_CONTRADICTION");
     }
   }
   // Only the non-gasless Metis path is modelled. A real swap needs at least
