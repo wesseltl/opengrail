@@ -74,23 +74,28 @@ export function inspectObservation(request, receipt, policy) {
   if(![request.inputMint,request.outputMint].includes(body.feeMint)||!Number.isInteger(body.feeBps)||body.feeBps<0||body.feeBps>10000) return reject("FEE_DENOMINATION");
   if(body.platformFee!=null&&Object.hasOwn(body.platformFee,"amount")&&
      body.platformFee.amount!=="0"&&!atomic(body.platformFee.amount)) return reject("PLATFORM_FEE_AMOUNT");
-  // An explicit platform fee is part of the total rate, not an additional debit.
-  // Refuse contradictory amounts rather than silently accepting a net quote.
+  // Platform fee is a component of the total rate, already included in the quote.
+  // Validate explicit metadata here, including quote-only diagnostics, rather
+  // than allowing a signature-fee refusal to mask contradictory denominations.
   const platform=body.platformFee;
+  if(platform!=null&&(typeof platform!=="object"||Array.isArray(platform)||
+     (platform.amount!=="0"&&!atomic(platform.amount))||platform.feeMint!==body.feeMint||
+     !Number.isInteger(platform.feeBps)||platform.feeBps<0||platform.feeBps>body.feeBps))
+    return reject("PLATFORM_FEE_SCHEMA");
   if(atomic(platform?.amount)) {
     if(platform.feeBps===0||body.feeBps===0) return reject("PLATFORM_FEE_CONTRADICTION");
-    if(body.feeMint===request.inputMint&&platform.feeMint===body.feeMint) {
-      const input=BigInt(body.inAmount),fee=BigInt(platform.amount);
-      // Ceiling is deliberately conservative about rounding of the total rate.
-      const upper=(input*BigInt(body.feeBps)+9999n)/10000n;
+    const fee=BigInt(platform.amount),platformRate=BigInt(platform.feeBps);
+    if(body.feeMint===request.inputMint) {
+      const input=BigInt(body.inAmount);
+      // Ceiling is deliberately conservative about rounding of the platform rate.
+      const upper=(input*platformRate+9999n)/10000n;
       if(fee>=input||fee>upper) return reject("PLATFORM_FEE_CONTRADICTION");
-    } else if(body.feeMint===request.outputMint&&platform.feeMint===body.feeMint) {
-      // The quoted output is modelled as net of the included platform fee.
-      // Gross = net + total fee; solve the rate bound in OUTPUT atomic units.
-      const net=BigInt(body.outAmount),rate=BigInt(body.feeBps),fee=BigInt(platform.amount);
-      const denominator=10000n-rate;
+    } else {
+      // Model quoted output as net of total proportional fees. Recover the
+      // gross basis using the TOTAL rate, then bound only the platform component.
+      const net=BigInt(body.outAmount),denominator=10000n-BigInt(body.feeBps);
       if(denominator<=0n) return reject("PLATFORM_FEE_CONTRADICTION");
-      const upper=(net*rate+denominator-1n)/denominator;
+      const upper=(net*platformRate+denominator-1n)/denominator;
       if(fee>upper) return reject("PLATFORM_FEE_CONTRADICTION");
     }
   }
