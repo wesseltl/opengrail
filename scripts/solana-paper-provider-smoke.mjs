@@ -4,6 +4,7 @@ import {dirname,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {publicRequest,inspectObservation} from './solana-public-quote-evidence.mjs';
 import {fetchReceipt} from './solana-paper-evidence-runner.mjs';
+import {feeScenario} from './solana-paper-fee-scenario.mjs';
 
 const SOL='So11111111111111111111111111111111111111112';
 const policy=Object.freeze({maxAgeMs:10000,minPoolUsd:10000,maxImpactBps:100});
@@ -18,17 +19,18 @@ export async function runProviderSmoke({path,tokenMint,entryAmount,fetcher=fetch
   const append=async record=>{await journal.writeFile(JSON.stringify({seq:++seq,...record})+'\n');await journal.sync();};
   const observations=[];
   try {
-    await append({kind:'START',method:'solana-provider-smoke-v13',sourceMode,policy,timeoutMs,qualification:'NONE',fillAllowed:false});
+    await append({kind:'START',method:'solana-provider-smoke-v22',sourceMode,policy,timeoutMs,qualification:'NONE',fillAllowed:false});
     // Deliberately probe Jupiter even if the pool provider is unavailable. This
     // is connectivity diagnostics only, not the trading engine's admission path.
     for(const request of requests) {
       await append({kind:'REQUEST',request});
       const receipt=await fetchReceipt(request,{fetcher,clock,timeoutMs});
       const inspection=receipt.failure?{status:'REJECTED',reason:receipt.failure,fillAllowed:false}:inspectObservation(request,receipt,policy);
-      await append({kind:'OBSERVATION',request,receipt,inspection});
+      const networkCostScenario=feeScenario({request,receipt,inspection});
+      await append({kind:'OBSERVATION',request,receipt,inspection,networkCostScenario});
       const missingNetworkFees=inspection.networkFees?Object.entries(inspection.networkFees).filter(([,v])=>v===null).map(([k])=>k):null;
       observations.push({provider:request.provider,requestedAt:receipt.requestedAt,receivedAt:receipt.receivedAt,httpStatus:receipt.httpStatus,
-        failure:receipt.failure,status:inspection.status,reason:inspection.reason??null,missingNetworkFees});
+        failure:receipt.failure,status:inspection.status,reason:inspection.reason??null,missingNetworkFees,networkCostScenario});
     }
     const result={sourceMode,observations,qualification:'NONE',fillAllowed:false,closedTrades:0,netRealizedPnl:null};
     await append({kind:'END',result});return result;
