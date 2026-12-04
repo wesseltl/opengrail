@@ -8,7 +8,8 @@ function isMint(s) {
   return bytes+s.match(/^1*/)[0].length===32;
 }
 
-function atomic(s) { return typeof s==="string"&&/^[1-9][0-9]{0,29}$/.test(s); }
+// Solana token amounts and lamport balances are unsigned 64-bit integers.
+function atomic(s) { return typeof s==="string"&&/^[1-9][0-9]{0,19}$/.test(s)&&BigInt(s)<=18446744073709551615n; }
 
 export function publicRequest(kind, input) {
   const sol="So11111111111111111111111111111111111111112";
@@ -57,11 +58,16 @@ export function inspectObservation(request, receipt, policy) {
     const leg=body.routePlan[0];
     if(leg&&((Object.hasOwn(leg,"bps")&&leg.bps!==10000)||
        (Object.hasOwn(leg,"percent")&&leg.percent!==100))) return reject("DIRECT_ROUTE_WEIGHT");
+    const swap=leg?.swapInfo;
+    if(swap&&((Object.hasOwn(swap,"inAmount")&&!atomic(swap.inAmount))||
+       (Object.hasOwn(swap,"outAmount")&&!atomic(swap.outAmount)))) return reject("DIRECT_ROUTE_AMOUNT");
   }
   if(typeof body.requestId!=="string"||!body.requestId||body.requestId.length>256) return reject("REQUEST_ID");
   if(body.expireAt!=null&&(typeof body.expireAt!=="string"||!Number.isFinite(Date.parse(body.expireAt))||Date.parse(body.expireAt)<=receipt.receivedAt)) return reject("EXPIRED");
   if(typeof body.priceImpact!=="number"||!Number.isFinite(body.priceImpact)||Math.abs(body.priceImpact)*100>policy.maxImpactBps) return reject("IMPACT");
   if(![request.inputMint,request.outputMint].includes(body.feeMint)||!Number.isInteger(body.feeBps)||body.feeBps<0||body.feeBps>10000) return reject("FEE_DENOMINATION");
+  if(body.platformFee!=null&&Object.hasOwn(body.platformFee,"amount")&&
+     body.platformFee.amount!=="0"&&!atomic(body.platformFee.amount)) return reject("PLATFORM_FEE_AMOUNT");
   const feeFields=["signatureFeeLamports","prioritizationFeeLamports","rentFeeLamports"];
   const networkFees=Object.fromEntries(feeFields.map(k=>[k,Number.isSafeInteger(body[k])&&body[k]>=0?String(body[k]):null]));
   return {status:"QUOTE_EVIDENCE_ONLY",evidence,providerObservedAt:null,requestId:body.requestId,
