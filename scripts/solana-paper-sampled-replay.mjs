@@ -8,7 +8,7 @@ const MAX_BYTES=8*1024*1024;
 const SOL='So11111111111111111111111111111111111111112';
 const missing=Symbol('missing record');
 const modes=['PUBLIC_QUOTE_MODEL','INJECTED_FIXTURE_OR_TRANSPORT'];
-const failures=['BODY_BOUND','TIMEOUT','ENOTFOUND','EAI_AGAIN','ECONNREFUSED','ECONNRESET','TRANSPORT'];
+const failures=['BODY_BOUND','TIMEOUT','ENOTFOUND','EAI_AGAIN','ECONNREFUSED','ECONNRESET','TRANSPORT','HTTP_CACHE_AGE'];
 const check=(condition,code)=>{if(!condition) throw Error(code);};
 const same=(a,b,code)=>check(isDeepStrictEqual(a,b),code);
 
@@ -59,7 +59,10 @@ export function replayPaperJournal(text) {
       check(typeof body==='string'&&Buffer.byteLength(body)<=524288,'BODY_BOUND');
       check(failure===null||(failures.includes(failure)&&body===''),'FAILURE_SCHEMA');
       check(failure!==null||httpStatus!==null,'MISSING_HTTP_STATUS');
-      same(receipt,{requestedAt,receivedAt,httpStatus,body,failure},'RECEIPT_SCHEMA');
+      const ageEvidence=failure==='HTTP_CACHE_AGE'?{cacheAgeSeconds:receipt.cacheAgeSeconds}:{};
+      if(failure==='HTTP_CACHE_AGE') check(httpStatus===200&&(receipt.cacheAgeSeconds===null||
+        (Number.isSafeInteger(receipt.cacheAgeSeconds)&&receipt.cacheAgeSeconds>0)),'CACHE_AGE_SCHEMA');
+      same(receipt,{requestedAt,receivedAt,httpStatus,body,failure,...ageEvidence},'RECEIPT_SCHEMA');
       const inspection=failure?{status:'REJECTED',reason:failure}:inspectObservation(request,receipt,RULES);
       verify(r,{kind:'OBSERVATION',request,receipt,inspection});
       return {request,receipt,inspection};
