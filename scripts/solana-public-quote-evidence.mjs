@@ -51,6 +51,13 @@ export function inspectObservation(request, receipt, policy) {
   if(body.inputMint!==request.inputMint||body.outputMint!==request.outputMint||body.inAmount!==request.amount||body.swapMode!=="ExactIn") return reject("EXACT_INPUT");
   if(!atomic(body.outAmount)||!atomic(body.otherAmountThreshold)||BigInt(body.otherAmountThreshold)>BigInt(body.outAmount)||
      !Array.isArray(body.routePlan)||body.routePlan.length===0||body.routePlan.length>64) return reject("NO_ROUTE_OR_AMOUNT");
+  // A single route leg cannot allocate only part of the exact input. Keep legacy
+  // fixtures with one omitted weight, but never accept contradictory explicit weights.
+  if(body.routePlan.length===1) {
+    const leg=body.routePlan[0];
+    if(leg&&((Object.hasOwn(leg,"bps")&&leg.bps!==10000)||
+       (Object.hasOwn(leg,"percent")&&leg.percent!==100))) return reject("DIRECT_ROUTE_WEIGHT");
+  }
   if(typeof body.requestId!=="string"||!body.requestId||body.requestId.length>256) return reject("REQUEST_ID");
   if(body.expireAt!=null&&(typeof body.expireAt!=="string"||!Number.isFinite(Date.parse(body.expireAt))||Date.parse(body.expireAt)<=receipt.receivedAt)) return reject("EXPIRED");
   if(typeof body.priceImpact!=="number"||!Number.isFinite(body.priceImpact)||Math.abs(body.priceImpact)*100>policy.maxImpactBps) return reject("IMPACT");
