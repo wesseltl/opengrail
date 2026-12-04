@@ -1,0 +1,25 @@
+# Solana paper candidate v16 — atomic quantity range (2026-12-04)
+
+## Scope and reproduced defect
+
+Reviewed current foundation 20869c270b7dd478b4d4e9ac4f7d40a2bc7a8520, AGENTS.md, package.json, task index, contribution workflow, open issues #1–3, #7 and #10 and dedicated open PR search (none). V15 (76d87aeab7db24766f51536430eea435519a0f41) was 53 commits ahead and zero behind foundation; no duplicate atomic-range branch found. The shared public evidence inspector previously allowed up to 30 decimal digits, even for atomic SOL or SPL token amounts. Solana's [account structure](https://solana.com/developers/docs/core/accounts/account-structure) and [token account structure](https://solana.com/developers/docs/tokens/basics/create-token-account) use u64. The v15 fixture roundtrip actually admitted an impossible output of 18446744073709551616 and closed a simulated sale; it also admitted an impossible intermediate mark, oversized direct leg output and oversized platform fee evidence.
+
+The shared inspector now applies a precise BigInt maximum of 18446744073709551615 to positive request/output/minimum quantities and explicitly supplied single-leg swap amounts. Zero remains valid for reported platform fees. Explicit oversized or malformed platform fee amounts and direct route amounts retain their own rejection reasons in the original journal. This is a conservative representability check, not a proof of token supply, liquidity, actual balance capacity, all route schema fields, or actual fee charging. Aggregate paper balances and derived fee estimates are not globally bounded by this change; no multi-leg support or fee model alteration. Previously admitted invalid journals may no longer verify, and must be retained unchanged. Valid existing fixture behavior and strategy settings are unchanged.
+
+## Local verification
+
+Node 22.16.0, private temporary reconstructed source tree with cleared environment, synthetic Response objects and clocks, no dependencies installed or production bindings. Original blob identities checked: inspector 425a0d1d11e361b52771d28d58e80afbf0fab22e, transport 19b3c4c26bcc8010f96d3892ded345da85a3e9a8, roundtrip dca4788b0cf628507ab0dd438aac0f63a485ff1d, sampled runner 4b0b7181fb8d28cd6ceebf148da7d8ad0c9aa5eb, sampled replay cf552e7782ec8248dfc631b9d100fbe8b22fa05a and smoke CLI 90965d242fc6ccf59d33b21d5be6810ce5d2a6a0. Existing route-weight tests verified as e74c936cba64d13b8330487d60d3486a4d490b13.
+
+- `node --test tests/solana-paper-atomic-range.test.mjs`: original v15 1 passed / 6 failed, actual exit 1; corrected 7/7 passed, actual exit 0.
+- `node --test tests/solana-paper-route-weight.test.mjs tests/solana-paper-atomic-range.test.mjs`: 13/13 passed, actual exit 0.
+- `node --check scripts/solana-public-quote-evidence.mjs`, `node --check tests/solana-paper-atomic-range.test.mjs` and scratch `git diff --cached --check` passed. Published inspector blob 01020d0ffd63ebd18df864cd0d978f4e0bdd46fd and regression blob 4f02c1a14de8f4916cd74987f075efa42bf0e45d match tested bytes.
+
+The tests exercise the real sampled runPaperAttempt (called by the worker account tick) and replayPaperJournal with synthetic inputs. Oversized entry preserves the original 20000000 lamports and zero inventory; oversized exit retains 49750000 token atomic units and unknown realized P&L; oversized mark supplies no equity sample. Normal fixtures retain the original +929000 lamport synthetic result and exact requested sell quantity. The exact u64 boundary is accepted as a request format, not proof it can be traded. No profitability claim.
+
+Full worker/account integration, browser tests, broader repository tests, npm test, npm run typecheck, npm run build and repository-wide git diff --check not run: full checkout unavailable (git ls-remote: Could not resolve host github.com; codeload unavailable). No alternate authorized runtime established. No draft PR: separate hosted workflow approval required by AGENTS.md and contribution workflow.
+
+## Independent read-only smoke
+
+2026-12-04 02:26:43–02:26:49 UTC (03:26 CET), exact original v13 diagnostic CLI using patched inspector, keyless GET, no taker. BONK mint DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263, 10000000 lamports. DEX Screener EAI_AGAIN, Jupiter TIMEOUT after 5001 ms; HTTP status null for both. Exit 1. The original six-record, 2402-byte [failed smoke journal](evidence/solana-atomic-range-v16-provider-smoke.jsonl) is retained separately from tests; SHA-256 1530563af9af6ca678876e74265c38e7248bbf3ee197b0dc56be20117a97306b, verified Git blob d3e0fa260aa6feb0a5c76692a0ba73bd2483ae44. No quotes, actual position, closed market-data trade or realized market P&L.
+
+The next milestone remains a full roundtrip using current public quotes in an approved isolated checkout with provider access, including confirmation of the quoted net output, fee assumptions and direct route compatibility. The benchmark remains a SOL reserve, not fiat cash. No production, Kraken, BTC/ETH or Capital Desk changes, no merge, deployment, paid service, permissions, signing or live execution.
