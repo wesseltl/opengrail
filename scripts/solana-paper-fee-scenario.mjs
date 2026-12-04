@@ -1,7 +1,7 @@
 // Quote-only sensitivity scenario, never an admission or execution cost model.
 // Do not consume this result in the fill bridge or performance reports.
 export const FEE_SCENARIO = Object.freeze({
-  id:'solana-no-taker-network-stress-v1',
+  id:'solana-no-taker-network-stress-v2',
   sourceDate:'2026-12-04',
   signatureCount:2,
   lamportsPerSignature:5000,
@@ -13,7 +13,8 @@ export const FEE_SCENARIO = Object.freeze({
   rentLamportsPerByte:5080,
   feeSource:'https://solana.com/developers/docs/core/fees/fee-structure',
   computeSource:'https://solana.com/developers/docs/core/fees/compute-budget',
-  rentSource:'https://solana.com/developers/docs/core/rent'
+  rentSource:'https://solana.com/developers/docs/core/rent',
+  priorityAndTipsSource:'https://developers.jup.ag/docs/api-reference/swap/order'
 });
 const fields=['signatureFeeLamports','prioritizationFeeLamports','rentFeeLamports'];
 const p=FEE_SCENARIO;
@@ -45,9 +46,15 @@ export function feeScenario({request,receipt,inspection}) {
       provenance:modelled?'MODELLED_SCENARIO_FLOOR':'REPORTED_QUOTE_ONLY'};
     total+=amount;
   }
+  // Jupiter's reported priority amount can include tips; our compute-price
+  // scenario does not establish those tips. Never infer a separate zero or
+  // add another tip to the reported aggregate.
+  const coverage={priorityAndTips:components.prioritizationFeeLamports.provenance==='MODELLED_SCENARIO_FLOOR'
+    ?'MODELLED_COMPUTE_FEE_ONLY_TIPS_UNKNOWN':'REPORTED_COMBINED_UNVERIFIED',
+    separateTipLamports:null,rent:'DEPOSIT_ASSUMED_NOT_REFUNDED',completeExecutionCost:false};
   return {method:p.id,assumptions:p,qualification:'NONE',kind:'NETWORK_COST_SENSITIVITY_ONLY',
     requestId:body.requestId,requestedAt:receipt.requestedAt,receivedAt:receipt.receivedAt,
     inputMint:request.inputMint,outputMint:request.outputMint,inputAmount:request.amount,
-    components,totalScenarioLamports:String(total),includesTradeFees:false,rentRefundAssumed:false,
+    components,coverage,totalScenarioLamports:String(total),includesTradeFees:false,rentRefundAssumed:false,
     guaranteedUpperBound:false,fillAllowed:false,netRealizedPnl:null};
 }
