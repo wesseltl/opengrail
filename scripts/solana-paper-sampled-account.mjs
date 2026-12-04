@@ -3,7 +3,7 @@ import {mkdir,readdir,open,rmdir,lstat} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {runPaperAttempt} from './solana-paper-sampled-runner.mjs';
+import {runPaperAttempt,accessDenied} from './solana-paper-sampled-runner.mjs';
 import {replayPaperJournal} from './solana-paper-sampled-replay.mjs';
 import {publicRequest} from './solana-public-quote-evidence.mjs';
 
@@ -68,6 +68,10 @@ export async function runPaperAccountTick({directory,tokenMint,entryAmount,initi
       if(p.initialCash!==cash||p.tokenMint!==tokenMint||start.config.entryAmount!==entryAmount||
          r.sourceMode!==mode||r.startedAt<lastEnd) return blocked('ACCOUNT_CHAIN_MISMATCH',files.length);
       if(p.inventory!=='0'||!['CLOSED','NO_ENTRY'].includes(p.status)) return blocked('UNRESOLVED_POSITION',files.length);
+      // A verified access refusal remains a stop even if no position was opened.
+      // Do not retry by invoking the account entry point again; preserve all evidence.
+      if(raw.trimEnd().split('\n').map(JSON.parse).some(x=>x.kind==='OBSERVATION'&&accessDenied(x.receipt)))
+        return blocked('PROVIDER_ACCESS_DENIED',files.length);
       addRisk(r);
       firstStart??=r.startedAt;cash=p.cash;lastEnd=r.endedAt;closedTrades+=p.closedTrades;
     }
