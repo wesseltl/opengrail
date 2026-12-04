@@ -13,6 +13,11 @@ export const RULES=Object.freeze({
   benchmark:'UNCHANGED_SOL_RESERVE_NOT_FIAT_CASH'
 });
 export const MARK_RULES=Object.freeze({...RULES,markOffsetMs:15000,markLatenessMs:5000});
+export const SAMPLE_METHOD='solana-paper-sampled-v27';
+// A known authorization refusal is distinct from an unavailable mark. The
+// HTTP status survives even if the bounded response body could not be read.
+export const accessDenied=receipt=>receipt.httpStatus===401||receipt.httpStatus===403;
+export const markDenied=mark=>mark?.reason==='MARK_POOL_ACCESS_DENIED'||mark?.reason==='MARK_QUOTE_ACCESS_DENIED';
 export function markWindow(buyAt,at) {
   return at>=buyAt+MARK_RULES.markOffsetMs&&at<=buyAt+MARK_RULES.markOffsetMs+MARK_RULES.markLatenessMs;
 }
@@ -78,7 +83,7 @@ export function bridgeQuote({pool,quote,side,decisionAt,config}) {
   }};
 }
 
-// This is the v8 entry point for both fixture tests and explicit public smoke.
+// This is the sampled entry point for both fixture tests and explicit public smoke.
 // A fresh private path is required; incomplete journals are never silently resumed.
 export async function runPaperAttempt({path,tokenMint,entryAmount,initialCash,fetcher=fetch,
   clock=Date.now,wait=delay,timeoutMs=10000}) {
@@ -124,7 +129,7 @@ export async function runPaperAttempt({path,tokenMint,entryAmount,initialCash,fe
     return bridge;
   };
   try {
-    await append({kind:'START',method:'solana-paper-sampled-v8',rules:MARK_RULES,config,
+    await append({kind:'START',method:SAMPLE_METHOD,rules:MARK_RULES,config,
       qualification:'NONE',sourceMode:fetcher===fetch&&clock===Date.now&&wait===delay?'PUBLIC_QUOTE_MODEL':'INJECTED_FIXTURE_OR_TRANSPORT'});
     const pool=await observe(poolRequest);
     if(pool.inspection.status!=='SCREENED_POOL_ONLY') return await finish('ENTRY_POOL_REJECTED');
@@ -140,15 +145,20 @@ export async function runPaperAttempt({path,tokenMint,entryAmount,initialCash,fe
     if(!markWindow(buyAt,markAt)) mark={status:'MISSING_MARK',reason:'MARK_OUTSIDE_FROZEN_WINDOW'};
     else {
       const markPool=await observe(poolRequest);
-      if(markPool.inspection.status!=='SCREENED_POOL_ONLY') mark={status:'MISSING_MARK',reason:'MARK_POOL_REJECTED'};
+      if(accessDenied(markPool.receipt)) mark={status:'MISSING_MARK',reason:'MARK_POOL_ACCESS_DENIED'};
+      else if(markPool.inspection.status!=='SCREENED_POOL_ONLY') mark={status:'MISSING_MARK',reason:'MARK_POOL_REJECTED'};
       else {
         const quote=await observe(publicRequest('QUOTE',{inputMint:tokenMint,outputMint:SOL,amount:state.inventory}));
         markQuoteId=quote.inspection.requestId??null;
-        if(markQuoteId===buy.inspection.requestId) mark={status:'MISSING_MARK',reason:'REUSED_QUOTE_ID'};
+        if(accessDenied(quote.receipt)) mark={status:'MISSING_MARK',reason:'MARK_QUOTE_ACCESS_DENIED'};
+        else if(markQuoteId===buy.inspection.requestId) mark={status:'MISSING_MARK',reason:'REUSED_QUOTE_ID'};
         else mark=markOutcome(await apply(markPool,quote,'MARK',markConfig(config,buyAt)),state);
       }
     }
     await append({kind:'MARK_OUTCOME',mark});
+    // Do not request another mark or exit after an explicit access refusal.
+    // Leave the bought inventory unvalued; the account will quarantine it.
+    if(markDenied(mark)) return await finish('MARK_PROVIDER_ACCESS_DENIED');
     await waitUntil(buyAt+RULES.holdMs);
     const exitIntent=clock();
     await append({kind:'EXIT_INTENT',at:exitIntent});
