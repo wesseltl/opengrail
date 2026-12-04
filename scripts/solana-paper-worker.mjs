@@ -3,6 +3,7 @@ import {lstat,readdir,mkdir,open} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
+import {publicRequest} from './solana-public-quote-evidence.mjs';
 
 const MAX_TICKS=32, MIN_INTERVAL=60000, MAX_DURATION=86400000, START_RESERVE=180000;
 const SOL='So11111111111111111111111111111111111111112';
@@ -19,6 +20,10 @@ function validate(config) {
   for(const c of tokenMint) n=n*58n+BigInt(alphabet.indexOf(c));
   for(;n;n>>=8n) bytes++;
   if(bytes+tokenMint.match(/^1*/)[0].length!==32) throw Error('WORKER_MINT');
+  // Validate the actual provider request before consuming the exclusive worker root.
+  // This shares the adapter's exact-input atomic bounds without performing I/O.
+  try {publicRequest('QUOTE',{inputMint:SOL,outputMint:tokenMint,amount:entryAmount});}
+  catch {throw Error('WORKER_CONFIG');}
   return Object.freeze({tokenMint,entryAmount,initialCash,intervalMs,maxTicks,durationMs});
 }
 async function accountTick(options) {
