@@ -79,3 +79,34 @@ test('legacy quotes with no explicit platformFee retain their existing labelled 
   const {result}=await attempt(t,q=>{const {platformFee,...rest}=q;return rest;});
   assert.equal(result.position.netRealizedPnl,'929000');
 });
+
+// v24: output-denominated fee bound uses the net output, not input units.
+function outputFee(q,amount) {
+  return {...q,feeMint:q.outputMint,platformFee:{amount,feeBps:q.feeBps,feeMint:q.outputMint}};
+}
+test('output platform fee above the total rate bound blocks the buy',async t=>{
+  const {result,records,quotes}=await attempt(t,(q,side)=>side==='buy'?outputFee(q,'100202'):q);
+  assert.equal(result.position.status,'NO_ENTRY');assert.equal(result.position.cash,'20000000');
+  assert.equal(quotes,1);rejection(records,'buy','100202');
+});
+test('output platform fee above the SOL bound cannot close a sale',async t=>{
+  const {result,records}=await attempt(t,(q,side)=>side==='sell'?outputFee(q,'22046'):q);
+  assert.equal(result.position.status,'OPEN_UNVALUED');assert.equal(result.position.inventory,'49750000');
+  assert.equal(result.position.closedTrades,0);assert.equal(result.position.netRealizedPnl,null);
+  rejection(records,'sell','22046');
+});
+test('output platform fee above the SOL bound cannot create a mark',async t=>{
+  const {result,records}=await attempt(t,(q,side)=>side==='mark'?outputFee(q,'18038'):q);
+  assert.equal(result.mark.status,'MISSING_MARK');assert.equal(result.position.acceptedMarks,0);
+  assert.equal(result.position.sampledMaxDrawdownBps,null);assert.equal(result.position.netRealizedPnl,'929000');
+  rejection(records,'mark','18038');
+});
+test('output fee at conservative rounding bounds is not charged a second time',async t=>{
+  const {result,records}=await attempt(t,(q,side)=>outputFee(q,side==='buy'?'100201':side==='mark'?'18037':'22045'));
+  assert.equal(result.position.closedTrades,1);assert.equal(result.position.netRealizedPnl,'929000');
+  assert.equal(result.position.networkFeesBase,'16000');
+  const decisions=records.filter(r=>r.kind==='DECISION');
+  assert.deepEqual(decisions.map(r=>r.bridge.costEvidence.rateDerivedFeeEstimateAtomic),['100201','18037','22045']);
+  assert.deepEqual(decisions.map(r=>r.bridge.costEvidence.providerPlatformFee.feeMint),[token,sol,sol]);
+  assert.deepEqual(decisions.map(r=>r.bridge.event.tradeFeeIn),['0','0','0']);
+});
