@@ -74,6 +74,18 @@ export function inspectObservation(request, receipt, policy) {
   if(![request.inputMint,request.outputMint].includes(body.feeMint)||!Number.isInteger(body.feeBps)||body.feeBps<0||body.feeBps>10000) return reject("FEE_DENOMINATION");
   if(body.platformFee!=null&&Object.hasOwn(body.platformFee,"amount")&&
      body.platformFee.amount!=="0"&&!atomic(body.platformFee.amount)) return reject("PLATFORM_FEE_AMOUNT");
+  // An explicit platform fee is part of the total rate, not an additional debit.
+  // Refuse contradictory amounts rather than silently accepting a net quote.
+  const platform=body.platformFee;
+  if(atomic(platform?.amount)) {
+    if(platform.feeBps===0||body.feeBps===0) return reject("PLATFORM_FEE_CONTRADICTION");
+    if(body.feeMint===request.inputMint&&platform.feeMint===body.feeMint) {
+      const input=BigInt(body.inAmount),fee=BigInt(platform.amount);
+      // Ceiling is deliberately conservative about rounding of the total rate.
+      const upper=(input*BigInt(body.feeBps)+9999n)/10000n;
+      if(fee>=input||fee>upper) return reject("PLATFORM_FEE_CONTRADICTION");
+    }
+  }
   const feeFields=["signatureFeeLamports","prioritizationFeeLamports","rentFeeLamports"];
   const networkFees=Object.fromEntries(feeFields.map(k=>[k,Number.isSafeInteger(body[k])&&body[k]>=0?String(body[k]):null]));
   return {status:"QUOTE_EVIDENCE_ONLY",evidence,providerObservedAt:null,requestId:body.requestId,
