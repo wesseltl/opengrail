@@ -1,0 +1,4 @@
+{"seq":1,"kind":"START","method":"solana-rpc-cost-collector-v1","sourceMode":"PUBLIC_RPC_READ_ONLY","timeoutMs":2000,"fillAllowed":false}
+{"seq":2,"kind":"REQUEST","request":{"endpoint":"https://api.mainnet-beta.solana.com","jsonrpc":"2.0","id":1,"method":"getSlot","params":[{"commitment":"processed"}]}}
+{"seq":3,"kind":"RECEIPT","receipt":{"request":{"endpoint":"https://api.mainnet-beta.solana.com","jsonrpc":"2.0","id":1,"method":"getSlot","params":[{"commitment":"processed"}]},"requestedAt":1796411780193,"receivedAt":1796411780267,"httpStatus":null,"cacheAgeSeconds":null,"body":"","failure":"EAI_AGAIN"}}
+{"seq":4,"kind":"END","result":{"sourceMode":"PUBLIC_RPC_READ_ONLY","receiptCount":1,"evaluatedAt":1796411780268,"inspection":{"status":"REJECTED","reason":"EAI_AGAIN","fillAllowed":false,"completeExecutionCost":false},"qualification":"NONE","fillAllowed":false,"closedTrades":0,"netRealizedPnl":null}}
