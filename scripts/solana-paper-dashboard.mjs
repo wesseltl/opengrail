@@ -51,6 +51,7 @@ export async function readPaperDashboard(directory) {
     check(same((await readdir(directory)).sort(),['account','worker.jsonl']));await privateDir(account);
     const files=(await readdir(account)).sort();check(files.length<=c.maxTicks&&files.every((f,i)=>f===name(i+1)));
     let cash=c.initialCash,inventory='0',closed=0,expectedMarks=0,acceptedMarks=0,fees=0n;
+    let closedPnl=0n,openCostBasis=0n;
     let peak=BigInt(cash),dd=0n,firstStart=null,lastAt=start.startedAt,lastResult=null,attempted=0,cancelled=false,cashBlocked=false;
     const attempts=[],equitySamples=[];
     const sample=s=>{const v=BigInt(s.equity);if(v>peak)peak=v;const d=((peak-v)*10000n+peak-1n)/peak;if(d>dd)dd=d;equitySamples.push(s);};
@@ -80,6 +81,11 @@ export async function readPaperDashboard(directory) {
       const r=replay.result,p=r.position,config=JSON.parse(evidence.split('\n',1)[0]).config;
       check(r.sourceMode===start.sourceMode&&p.initialCash===cash&&p.tokenMint===c.tokenMint&&config.entryAmount===c.entryAmount&&
         r.startedAt>=intent.at&&r.endedAt<=result.at);
+      // Closed results remain known even if a later position cannot be sold.
+      // Its cost basis is the actual simulated cash debit, including entry fees,
+      // not a liquidation value or an additional charge to closed-trade P&L.
+      if(p.status==='CLOSED') closedPnl+=BigInt(p.netRealizedPnl);
+      if(p.status==='OPEN_UNVALUED') openCostBasis=BigInt(p.initialCash)-BigInt(p.cash);
       firstStart??=r.startedAt;cash=p.cash;inventory=p.inventory;closed+=p.closedTrades;fees+=BigInt(p.networkFeesBase);
       if(r.mark!==null){expectedMarks++;if(r.mark.status==='VALUED_NOT_FILLED')acceptedMarks++;}
       for(const s of p.equitySamples) sample(s);
@@ -103,10 +109,12 @@ export async function readPaperDashboard(directory) {
       attempted===c.maxTicks?['STOP_REQUESTED','TICK_LIMIT']:['STOP_REQUESTED','HORIZON_ADMISSION_STOP'];
     check(permitted.includes(reason)&&same(end,{seq:records.length,kind:'END',result:{status:'STOPPED',reason,attempted,
       startedAt:start.startedAt,endedAt,sourceMode:start.sourceMode,qualification:'NONE',lastResult}}));
+    check(openCostBasis>=0n&&BigInt(c.initialCash)+closedPnl-openCostBasis===BigInt(cash));
     check(raw===await read(worker)&&same(files,(await readdir(account)).sort()));
     return {status:'RECONCILED_TERMINAL_MODEL',liveness:'UNKNOWN',qualification:'NONE',sourceMode:start.sourceMode,
       stopReason:reason,...(cashBlocked?{accountStopReason:'INSUFFICIENT_CASH'}:{}),tokenMint:c.tokenMint,startedAt:start.startedAt,endedAt,metrics:{unit:'SOL_LAMPORTS',initialCash:c.initialCash,cash,inventory,
         closedTrades:closed,netRealizedPnl:inventory==='0'?(BigInt(cash)-BigInt(c.initialCash)).toString():null,
+        closedTradeNetRealizedPnl:closedPnl.toString(),openPositionCostBasisLamports:openCostBasis.toString(),
         networkFeesLamports:fees.toString(),elapsedMs:endedAt-start.startedAt,maxDrawdown:null,sampledMaxDrawdownBps:acceptedMarks?Number(dd):null,
         expectedMarks,acceptedMarks,markCoverage:expectedMarks===0?'NO_OPENED_TRADES':expectedMarks===acceptedMarks?'SAMPLED_ONLY':'INCOMPLETE',
         benchmark:'UNCHANGED_SOL_RESERVE_NOT_FIAT_CASH',benchmarkPnl:'0'},attempts,equitySamples};
