@@ -105,3 +105,22 @@ test('legacy v8 denial history remains verifiable but v27 rejects a continuation
   records[0].method='solana-paper-sampled-v27';
   assert.equal(replayPaperJournal(raw()).status,'INVALID');
 });
+
+test('the existing account entry point quarantines the open inventory and blocks another tick',async t=>{
+  const {runPaperAccountTick}=await import('../scripts/solana-paper-sampled-account.mjs');
+  const directory=await mkdtemp(join(tmpdir(),'og-access-account-'));t.after(()=>rm(directory,{recursive:true,force:true}));
+  let now=1000,calls=0;
+  const replies=[json(pool),json(quote('buy')),json({error:'fixture forbidden'},403)];
+  const options={directory,tokenMint:mint,entryAmount:'10000000',initialCash:'20000000',
+    clock:()=>++now,wait:async ms=>{now+=ms;},fetcher:async()=>{
+      assert.ok(calls<replies.length);return replies[calls++];
+    }};
+  const first=await runPaperAccountTick(options);
+  assert.equal(first.status,'POSITION_QUARANTINED');assert.equal(first.inventory,'49750000');
+  assert.equal(first.result.reason,'MARK_PROVIDER_ACCESS_DENIED');assert.equal(first.netRealizedPnl,null);
+  assert.equal(first.markCoverage,'INCOMPLETE');assert.equal(calls,3);
+  const path=join(directory,'attempt-001.jsonl');const raw=await readFile(path,'utf8');
+  const second=await runPaperAccountTick(options);
+  assert.equal(second.status,'BLOCKED');assert.equal(second.reason,'UNRESOLVED_POSITION');
+  assert.equal(calls,3);assert.equal(await readFile(path,'utf8'),raw);
+});
