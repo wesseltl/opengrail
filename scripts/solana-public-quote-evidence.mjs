@@ -86,6 +86,11 @@ export function inspectObservation(request, receipt, policy) {
       if(fee>=input||fee>upper) return reject("PLATFORM_FEE_CONTRADICTION");
     }
   }
+  // Only the non-gasless Metis path is modelled. A real swap needs at least
+  // one signature (currently 5000 lamports); a lower quote-only estimate is
+  // not proof of zero cost. Never invent a replacement or a paper fill.
+  if(body.router==="metis"&&body.gasless===false&&Number.isSafeInteger(body.signatureFeeLamports)&&
+     body.signatureFeeLamports>=0&&body.signatureFeeLamports<5000) return reject("SIGNATURE_FEE_BELOW_MINIMUM");
   const feeFields=["signatureFeeLamports","prioritizationFeeLamports","rentFeeLamports"];
   const networkFees=Object.fromEntries(feeFields.map(k=>[k,Number.isSafeInteger(body[k])&&body[k]>=0?String(body[k]):null]));
   return {status:"QUOTE_EVIDENCE_ONLY",evidence,providerObservedAt:null,requestId:body.requestId,
