@@ -110,3 +110,49 @@ test('output fee at conservative rounding bounds is not charged a second time',a
   assert.deepEqual(decisions.map(r=>r.bridge.costEvidence.providerPlatformFee.feeMint),[token,sol,sol]);
   assert.deepEqual(decisions.map(r=>r.bridge.event.tradeFeeIn),['0','0','0']);
 });
+
+// v25: distinguish the nested platform rate from the total fee rate.
+test('output platform fee above its own rate but below total rate blocks entry',async t=>{
+  const {result,records,quotes}=await attempt(t,(q,side)=>side==='buy'?{...q,platformFee:{...q.platformFee,amount:'50102'}}:q);
+  assert.equal(result.position.status,'NO_ENTRY');assert.equal(result.position.cash,'20000000');
+  assert.equal(quotes,1);rejection(records,'buy','50102');
+});
+test('input platform fee above its own rate cannot close the net position',async t=>{
+  const {result,records}=await attempt(t,(q,side)=>side==='sell'?{...q,platformFee:{...q.platformFee,amount:'49751'}}:q);
+  assert.equal(result.position.status,'OPEN_UNVALUED');assert.equal(result.position.inventory,'49750000');
+  assert.equal(result.position.closedTrades,0);assert.equal(result.position.netRealizedPnl,null);
+  rejection(records,'sell','49751');
+});
+test('output platform fee above its own rate cannot produce an equity sample',async t=>{
+  const {result,records}=await attempt(t,(q,side)=>side==='mark'?{...outputFee(q,'9020'),platformFee:{amount:'9020',feeBps:10,feeMint:sol}}:q);
+  assert.equal(result.mark.status,'MISSING_MARK');assert.equal(result.position.acceptedMarks,0);
+  assert.equal(result.position.sampledMaxDrawdownBps,null);assert.equal(result.position.netRealizedPnl,'929000');
+  rejection(records,'mark','9020');
+});
+test('own-rate ceiling accepts consistent different total and platform rates without duplicate debit',async t=>{
+  const amounts={buy:'50101',mark:'9019',sell:'11023'};
+  const {result,records}=await attempt(t,(q,side)=>({...outputFee(q,amounts[side]),platformFee:{amount:amounts[side],feeBps:10,feeMint:q.outputMint}}));
+  assert.equal(result.position.closedTrades,1);assert.equal(result.position.networkFeesBase,'16000');
+  assert.equal(result.position.netRealizedPnl,'929000');
+  const decisions=records.filter(r=>r.kind==='DECISION');
+  assert.deepEqual(decisions.map(r=>r.bridge.costEvidence.providerPlatformFee.amount),Object.values(amounts));
+  assert.deepEqual(decisions.map(r=>r.bridge.event.tradeFeeIn),['0','0','0']);
+});
+
+import {feeScenario} from '../scripts/solana-paper-fee-scenario.mjs';
+test('malformed explicit fee cannot be masked by a zero signature diagnostic',async t=>{
+  const {result,records}=await attempt(t,(q,side)=>side==='buy'?{...q,signatureFeeLamports:0,platformFee:{...q.platformFee,feeMint:sol}}:q);
+  const obs=records.find(r=>r.kind==='OBSERVATION'&&r.request.kind==='QUOTE');
+  assert.equal(obs.inspection.reason,'PLATFORM_FEE_SCHEMA');
+  assert.equal(obs.inspection.evidence.rawBody,obs.receipt.body);
+  assert.equal(feeScenario(obs),null);
+  assert.equal(result.position.status,'NO_ENTRY');assert.equal(result.position.netRealizedPnl,null);
+});
+test('valid platform metadata with zero network fees stays diagnostic only',async t=>{
+  const {result,records}=await attempt(t,(q,side)=>side==='buy'?{...q,signatureFeeLamports:0,prioritizationFeeLamports:0,rentFeeLamports:0}:q);
+  const obs=records.find(r=>r.kind==='OBSERVATION'&&r.request.kind==='QUOTE');
+  assert.equal(obs.inspection.reason,'SIGNATURE_FEE_BELOW_MINIMUM');
+  const scenario=feeScenario(obs);
+  assert.equal(scenario.totalScenarioLamports,'3126880');assert.equal(scenario.fillAllowed,false);
+  assert.equal(result.position.closedTrades,0);assert.equal(result.position.netRealizedPnl,null);
+});
