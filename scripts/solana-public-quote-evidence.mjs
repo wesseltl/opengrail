@@ -45,6 +45,12 @@ export function inspectObservation(request, receipt, policy) {
       typeof p.liquidity?.usd==="number"&&Number.isFinite(p.liquidity.usd)&&p.liquidity.usd>=policy.minPoolUsd)
       .map(p=>({pairAddress:p.pairAddress,liquidityUsd:p.liquidity.usd}));
     if(!pools.length) return reject("NO_SCREENED_POOL");
+    // Bind each eligible pool address to exactly one Solana record before
+    // admission; filtering first must not hide contradictory liquidity or mints.
+    const counts=new Map();
+    for(const p of body) if(p?.chainId==="solana"&&isMint(p.pairAddress))
+      counts.set(p.pairAddress,(counts.get(p.pairAddress)??0)+1);
+    if(pools.some(p=>counts.get(p.pairAddress)!==1)) return reject("AMBIGUOUS_POOL_ID");
     return {status:"SCREENED_POOL_ONLY",pools,evidence,providerObservedAt:null,fillAllowed:false};
   }
   if(!body||typeof body!=="object"||Array.isArray(body)||body.error||body.errorMessage||body.errorCode!=null||
