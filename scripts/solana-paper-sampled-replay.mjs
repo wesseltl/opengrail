@@ -1,6 +1,6 @@
-// Offline v8 journal verification, never resume, write or fetch.
+// Offline v8/v27 journal verification, never resume, write or fetch.
 import {isDeepStrictEqual} from 'node:util';
-import {RULES,MARK_RULES,bridgeQuote,markWindow,markConfig,markOutcome} from './solana-paper-sampled-runner.mjs';
+import {RULES,MARK_RULES,bridgeQuote,markWindow,markConfig,markOutcome,SAMPLE_METHOD,accessDenied,markDenied} from './solana-paper-sampled-runner.mjs';
 import {publicRequest,inspectObservation} from './solana-public-quote-evidence.mjs';
 import {evaluateSolanaRoundTrip} from './solana-paper-roundtrip.mjs';
 
@@ -36,7 +36,9 @@ export function replayPaperJournal(text) {
       lastAt=at;
     };
     const start=take('START');
-    const {config,sourceMode}=start;
+    const {config,sourceMode,method}=start;
+    check(method==='solana-paper-sampled-v8'||method===SAMPLE_METHOD,'METHOD');
+    const stopOnAccessDenied=method===SAMPLE_METHOD;
     check(modes.includes(sourceMode),'SOURCE_MODE');
     const {tokenMint,initialCash,entryAmount,startAt}=config;
     timestamp(startAt);
@@ -46,7 +48,7 @@ export function replayPaperJournal(text) {
     const initial=evaluateSolanaRoundTrip(config,[]);
     const poolRequest=publicRequest('POOL',{mint:tokenMint});
     const buyRequest=publicRequest('QUOTE',{inputMint:SOL,outputMint:tokenMint,amount:entryAmount});
-    verify(start,{kind:'START',method:'solana-paper-sampled-v8',rules:MARK_RULES,config,qualification:'NONE',sourceMode});
+    verify(start,{kind:'START',method,rules:MARK_RULES,config,qualification:'NONE',sourceMode});
     position=initial;
     const events=[];
     let mark=null,markQuoteId=null;
@@ -96,11 +98,13 @@ export function replayPaperJournal(text) {
     if(!markWindow(buyAt,markIntent.at)) mark={status:'MISSING_MARK',reason:'MARK_OUTSIDE_FROZEN_WINDOW'};
     else {
       const markPool=observe(poolRequest);
-      if(markPool.inspection.status!=='SCREENED_POOL_ONLY') mark={status:'MISSING_MARK',reason:'MARK_POOL_REJECTED'};
+      if(stopOnAccessDenied&&accessDenied(markPool.receipt)) mark={status:'MISSING_MARK',reason:'MARK_POOL_ACCESS_DENIED'};
+      else if(markPool.inspection.status!=='SCREENED_POOL_ONLY') mark={status:'MISSING_MARK',reason:'MARK_POOL_REJECTED'};
       else {
         const quote=observe(publicRequest('QUOTE',{inputMint:tokenMint,outputMint:SOL,amount:position.inventory}));
         markQuoteId=quote.inspection.requestId??null;
-        if(markQuoteId===buy.inspection.requestId) mark={status:'MISSING_MARK',reason:'REUSED_QUOTE_ID'};
+        if(stopOnAccessDenied&&accessDenied(quote.receipt)) mark={status:'MISSING_MARK',reason:'MARK_QUOTE_ACCESS_DENIED'};
+        else if(markQuoteId===buy.inspection.requestId) mark={status:'MISSING_MARK',reason:'REUSED_QUOTE_ID'};
         else {
           const bridge=decide(markPool,quote,'MARK',markConfig(config,buyAt));
           mark=markOutcome(bridge,position);
@@ -108,6 +112,7 @@ export function replayPaperJournal(text) {
       }
     }
     verify(take('MARK_OUTCOME'),{kind:'MARK_OUTCOME',mark});
+    if(stopOnAccessDenied&&markDenied(mark)) return finish('MARK_PROVIDER_ACCESS_DENIED');
     const intent=take('EXIT_INTENT');
     timestamp(intent.at);verify(intent,{kind:'EXIT_INTENT',at:intent.at});
     if(intent.at<entry.event.receivedAt+RULES.holdMs||intent.at>config.endAt) return finish('EXIT_OUTSIDE_FROZEN_WINDOW');
