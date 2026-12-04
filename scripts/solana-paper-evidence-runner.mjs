@@ -9,10 +9,19 @@ export async function fetchReceipt(request, {fetcher = fetch, clock = Date.now, 
   if (JSON.stringify(publicRequest(request.kind, request)) !== JSON.stringify(request)) throw Error('REQUEST_BINDING');
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000) throw Error('TIMEOUT');
   const requestedAt = clock();
-  let httpStatus = null, body = '', failure = null;
+  let httpStatus = null, body = '', failure = null, cacheAgeSeconds = null;
+  const signal = AbortSignal.timeout(timeoutMs);
   try {
-    const response = await fetcher(request.url, {method:'GET', redirect:'error', credentials:'omit', signal:AbortSignal.timeout(timeoutMs), headers:{accept:'application/json'}});
+    const response = await fetcher(request.url, {method:'GET', redirect:'error', credentials:'omit', cache:'no-store', signal, headers:{accept:'application/json'}});
     httpStatus = response.status;
+    // Receipt time alone does not establish that an intermediary supplied fresh data.
+    // Refuse a successful response with any positive or malformed HTTP Age.
+    const age = response.headers.get('age');
+    if (httpStatus === 200 && age !== null && !/^0+$/.test(age)) {
+      cacheAgeSeconds = /^[0-9]+$/.test(age) && Number.isSafeInteger(Number(age)) ? Number(age) : null;
+      if (response.body) void response.body.cancel().catch(()=>{});
+      throw Error('HTTP_CACHE_AGE');
+    }
     if (!response.body) throw Error('NO_BODY');
     const reader = response.body.getReader();
     const decoder = new TextDecoder('utf-8', {fatal:true});
@@ -32,10 +41,10 @@ export async function fetchReceipt(request, {fetcher = fetch, clock = Date.now, 
     } finally { reader.releaseLock(); }
   } catch (error) {
     const code = error?.cause?.code;
-    failure = error?.message === 'BODY_BOUND' ? 'BODY_BOUND' : error?.name === 'TimeoutError' ? 'TIMEOUT' : ['ENOTFOUND','EAI_AGAIN','ECONNREFUSED','ECONNRESET'].includes(code) ? code : 'TRANSPORT';
+    failure = error?.message === 'HTTP_CACHE_AGE' ? 'HTTP_CACHE_AGE' : error?.message === 'BODY_BOUND' ? 'BODY_BOUND' : signal.aborted || error?.name === 'TimeoutError' ? 'TIMEOUT' : ['ENOTFOUND','EAI_AGAIN','ECONNREFUSED','ECONNRESET'].includes(code) ? code : 'TRANSPORT';
     body = ''; // Never admit a partial response.
   }
-  return {requestedAt, receivedAt:clock(), httpStatus, body, failure};
+  return {requestedAt, receivedAt:clock(), httpStatus, body, failure, ...(failure==='HTTP_CACHE_AGE'?{cacheAgeSeconds}:{})};
 }
 
 // A fresh journal per run; exclusive creation prevents overwrite/retry ambiguity.
