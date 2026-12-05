@@ -32,6 +32,8 @@ async function readBounded(path) {
 // A retained lock is a quarantine, not a lease; never expire or steal it.
 export async function runPaperAccountTick({directory,tokenMint,entryAmount,initialCash,
   fetcher=fetch,clock=Date.now,wait=delay,timeoutMs=10000}) {
+  // Refuse before locking or changing retained account evidence.
+  if(fetcher===fetch) throw Error('PUBLIC_COST_EVIDENCE_INCOMPLETE');
   publicRequest('QUOTE',{inputMint:SOL,outputMint:tokenMint,amount:entryAmount});
   if(typeof initialCash!=='string'||!/^[1-9][0-9]{0,29}$/.test(initialCash)||BigInt(entryAmount)>BigInt(initialCash)) throw Error('INITIAL_CASH');
   const root=await lstat(directory);
