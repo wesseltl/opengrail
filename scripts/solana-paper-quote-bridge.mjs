@@ -67,10 +67,12 @@ export function bridgeQuote({pool,quote,side,decisionAt,config}) {
   }};
 }
 
-// This is the single v5 entry point for both fixture tests and explicit public smoke.
+// This is the single v5 entry point for explicitly injected fixture/transport tests. Public smoke is read-only.
 // A fresh private path is required; incomplete journals are never silently resumed.
 export async function runPaperAttempt({path,tokenMint,entryAmount,initialCash,fetcher=fetch,
   clock=Date.now,wait=delay,timeoutMs=10000}) {
+  // Quote-only costs remain incomplete; fixtures and offline replay stay separate.
+  if(fetcher===fetch) throw Error('PUBLIC_COST_EVIDENCE_INCOMPLETE');
   const startedAt=clock();
   const poolRequest=publicRequest('POOL',{mint:tokenMint});
   const buyRequest=publicRequest('QUOTE',{inputMint:SOL,outputMint:tokenMint,amount:entryAmount});
