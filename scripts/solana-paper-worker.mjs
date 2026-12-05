@@ -40,6 +40,11 @@ async function syncDirectory(path) {
 export async function runPaperWorker({directory,config,signal,fetcher=fetch,clock=Date.now,
   wait=delay,accountWait=delay}) {
   const rules=validate(config);
+  // Quote-only cost coverage is incomplete (v31/v34). Do not start a public
+  // paper trial until route-specific fee/tip/payer/amount semantics are resolved.
+  // Changing the clock or scheduler must not bypass the default-transport gate.
+  // Read-only provider/RPC diagnostics and explicitly injected fixtures remain separate.
+  if(fetcher===fetch) throw Error('PUBLIC_COST_EVIDENCE_INCOMPLETE');
   const mode=fetcher===fetch&&clock===Date.now&&wait===delay&&accountWait===delay
     ?'PUBLIC_QUOTE_MODEL':'INJECTED_FIXTURE_OR_TRANSPORT';
   const root=await lstat(directory);
