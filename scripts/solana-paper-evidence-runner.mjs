@@ -1,12 +1,24 @@
 // Read-only candidate: no wallet, signing, order execution or fill permission.
 import {publicRequest, inspectObservation} from './solana-public-quote-evidence.mjs';
 import {open} from 'node:fs/promises';
+import {assertFeeCapRequest} from './solana-paper-fee-cap-request.mjs';
 
 const SOL = 'So11111111111111111111111111111111111111112';
 const MAX_BYTES = 524288;
 
 export async function fetchReceipt(request, {fetcher = fetch, clock = Date.now, timeoutMs = 10000} = {}) {
   if (JSON.stringify(publicRequest(request.kind, request)) !== JSON.stringify(request)) throw Error('REQUEST_BINDING');
+  return fetchCanonicalReceipt(request,{fetcher,clock,timeoutMs});
+}
+
+// Separate versioned request policy; the legacy binding stays unchanged.
+export async function fetchFeeCapReceipt(request, {fetcher, clock = Date.now, timeoutMs = 10000} = {}) {
+  const expected=assertFeeCapRequest(request);
+  if(typeof fetcher!=='function'||fetcher===fetch) throw Error('FEE_CAP_PUBLIC_TRANSPORT_DISABLED');
+  return {request:expected,receipt:await fetchCanonicalReceipt(expected,{fetcher,clock,timeoutMs})};
+}
+
+async function fetchCanonicalReceipt(request,{fetcher,clock,timeoutMs}) {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000) throw Error('TIMEOUT');
   const requestedAt = clock();
   let httpStatus = null, body = '', failure = null, cacheAgeSeconds = null;
