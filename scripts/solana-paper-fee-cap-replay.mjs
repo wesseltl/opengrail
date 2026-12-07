@@ -26,9 +26,19 @@ function routeIdentity(body) {
 // Deliberately only accept a complete successful diagnostic series. Stopped or
 // interrupted journals are evidence of failure, not replayable successes.
 export function replayFeeCapSeries(jsonl) {
+  return replay(jsonl,false);
+}
+
+// Reconstruct a terminal observed refusal as well as a completed series. A
+// timing stop without a retained receipt is not independently reconstructible.
+export function replayFeeCapOutcome(jsonl) {
+  return replay(jsonl,true);
+}
+
+function replay(jsonl,allowStopped) {
   if(typeof jsonl!=='string'||Buffer.byteLength(jsonl,'utf8')>24*1024*1024||!jsonl.endsWith('\n')) fail('BOUND_OR_PARTIAL');
   const lines=jsonl.slice(0,-1).split('\n');
-  if(lines.length!==22) fail('RECORD_COUNT');
+  if(allowStopped?(lines.length<4||lines.length>22):lines.length!==22) fail('RECORD_COUNT');
   const records=lines.map(line=>{
     const record=JSON.parse(line);
     if(JSON.stringify(record)!==line) fail('NONCANONICAL_RECORD');
@@ -42,32 +52,59 @@ export function replayFeeCapSeries(jsonl) {
   const pool=publicRequest('POOL',{mint:tokenMint});
   const input={inputMint:SOL,outputMint:tokenMint,amount:'10000000'};
   consume({kind:'START',method:'solana-fee-cap-series-v39',sourceMode,policy,timeoutMs,cadenceMs:2100,entryAmount:input.amount,tokenMint,qualification:'NONE',fillAllowed:false},'START');
+  const ids=new Set(),baseline=new Map(),cases=[];
+  function finish(status,reason) {
+    const result={status,reason,cases,sourceMode,qualification:'NONE',completeExecutionCost:false,fillAllowed:false,closedTrades:0,netRealizedPnl:null};
+    consume({kind:'END',result},'END');
+    if(index!==records.length) fail('TRAILING_RECORDS');
+    return {status:status==='STOPPED'?'REPLAYED_STOP_ONLY':'REPLAYED_DIAGNOSTIC_ONLY',providerAuthenticated:false,qualification:'NONE',result};
+  }
+  function stop(reason,legacyReason) {
+    if(!allowStopped) fail(legacyReason);
+    return finish('STOPPED',reason);
+  }
   function observe(request,forward=null) {
     consume({kind:'REQUEST',request,amountBasis:forward?'RAW_FORWARD_QUOTE_OUTPUT_NOT_INVENTORY':null},'REQUEST');
     const receipt=records[index]?.receipt;
     if(!receipt||typeof receipt.body!=='string'||Buffer.byteLength(receipt.body,'utf8')>524288||
-       receipt.httpStatus!==200||receipt.failure!==null||!Number.isSafeInteger(receipt.requestedAt)||receipt.requestedAt<0||
-       !Number.isSafeInteger(receipt.receivedAt)||receipt.receivedAt<=receipt.requestedAt||
-       receipt.receivedAt-receipt.requestedAt>policy.maxAgeMs) fail('RECEIPT');
-    same(Object.keys(receipt).sort(),['body','failure','httpStatus','receivedAt','requestedAt'],'RECEIPT_FIELDS');
+       !Number.isSafeInteger(receipt.requestedAt)||receipt.requestedAt<0||
+       !Number.isSafeInteger(receipt.receivedAt)||receipt.receivedAt<receipt.requestedAt) fail('RECEIPT');
+    const normal=receipt.httpStatus===200&&receipt.failure===null&&receipt.receivedAt>receipt.requestedAt&&
+       receipt.receivedAt-receipt.requestedAt<=policy.maxAgeMs;
+    if(!allowStopped&&!normal) fail('RECEIPT');
+    const fields=['body','failure','httpStatus','receivedAt','requestedAt'];
+    if(allowStopped) {
+      const failures=[null,'HTTP_CACHE_AGE','BODY_BOUND','TIMEOUT','ENOTFOUND','EAI_AGAIN','ECONNREFUSED','ECONNRESET','TRANSPORT'];
+      if(!failures.includes(receipt.failure)||!(receipt.httpStatus===null||
+        (Number.isInteger(receipt.httpStatus)&&receipt.httpStatus>=100&&receipt.httpStatus<=599))||
+        (receipt.failure!==null&&receipt.body!=='')||(receipt.httpStatus===null&&receipt.failure===null)) fail('RECEIPT');
+      if(receipt.failure==='HTTP_CACHE_AGE') {
+        fields.push('cacheAgeSeconds');
+        if(receipt.httpStatus!==200||!(receipt.cacheAgeSeconds===null||
+          (Number.isSafeInteger(receipt.cacheAgeSeconds)&&receipt.cacheAgeSeconds>0))) fail('RECEIPT');
+      }
+    }
+    same(Object.keys(receipt).sort(),fields.sort(),'RECEIPT_FIELDS');
     if(previous!==null&&receipt.requestedAt-previous<2100) fail('CADENCE');
     if(forward&&(receipt.requestedAt-forward.receivedAt>policy.maxAgeMs||
        (forward.expireAt!=null&&Date.parse(forward.expireAt)<=receipt.requestedAt))) fail('FORWARD_EXPIRED');
-    const inspection=request.kind==='POOL'?inspectObservation(request,receipt,policy):inspectFeeCapReceipt(request,{request,receipt},policy);
+    const inspection=request.kind==='POOL'
+      ?([401,403,429].includes(receipt.httpStatus)?{status:'STOP',reason:'PROVIDER_ACCESS_OR_RATE_LIMIT'}:receipt.failure?{status:'REJECTED',reason:receipt.failure}:inspectObservation(request,receipt,policy))
+      :inspectFeeCapReceipt(request,{request,receipt},policy);
     consume({kind:'OBSERVATION',request,receipt,inspection},'OBSERVATION');
     previous=receipt.receivedAt;
     return {receipt,inspection};
   }
-  if(observe(pool).inspection.status!=='SCREENED_POOL_ONLY') fail('POOL');
-  const ids=new Set(),baseline=new Map(),cases=[];
+  const screened=observe(pool).inspection;
+  if(screened.status!=='SCREENED_POOL_ONLY') return stop(screened.reason,'POOL');
   for(const caseId of ['A','B','C']) {
     let forward=null;
     for(const direction of ['BUY','REVERSE']) {
       const request=feeCapRequest(caseId,direction==='BUY'?input:{inputMint:tokenMint,outputMint:SOL,amount:forward.outAmount});
       const {receipt,inspection}=observe(request,direction==='REVERSE'?forward:null);
-      if(inspection.status!=='OBSERVED_QUOTE_ONLY') fail('QUOTE');
+      if(inspection.status!=='OBSERVED_QUOTE_ONLY') return stop(inspection.reason,'QUOTE');
       const body=JSON.parse(receipt.body);
-      if(ids.has(body.requestId)) fail('REUSED_QUOTE_ID');
+      if(ids.has(body.requestId)) return stop('REUSED_QUOTE_ID','REUSED_QUOTE_ID');
       ids.add(body.requestId);
       const route=routeIdentity(body);
       if(caseId==='A') baseline.set(direction,route);
@@ -78,8 +115,5 @@ export function replayFeeCapSeries(jsonl) {
       if(direction==='BUY') forward={outAmount:body.outAmount,expireAt:body.expireAt,receivedAt:receipt.receivedAt};
     }
   }
-  const result={status:'OBSERVED_QUOTE_SERIES_ONLY',reason:null,cases,sourceMode,qualification:'NONE',completeExecutionCost:false,fillAllowed:false,closedTrades:0,netRealizedPnl:null};
-  consume({kind:'END',result},'END');
-  if(index!==records.length) fail('TRAILING_RECORDS');
-  return {status:'REPLAYED_DIAGNOSTIC_ONLY',providerAuthenticated:false,qualification:'NONE',result};
+  return finish('OBSERVED_QUOTE_SERIES_ONLY',null);
 }
