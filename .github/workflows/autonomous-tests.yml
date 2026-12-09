@@ -57,11 +57,18 @@ jobs:
           }
           export async function execute(command,args,{cwd,timeoutMs=180000,env}={}){
            return new Promise(resolvePromise=>{
-            const child=spawn(command,args,{cwd,env:env??process.env,stdio:['ignore','pipe','pipe']});let log='',timedOut=false;
-            const append=b=>{log=(log+b.toString()).slice(-10000);};child.stdout.on('data',append);child.stderr.on('data',append);
+            const child=spawn(command,args,{cwd,env:env??process.env,stdio:['ignore','pipe','pipe']});let log='',failures='',partial='',capture=0,timedOut=false;
+            const append=b=>{
+             const text=b.toString();log=(log+text).slice(-4000);partial+=text;
+             const lines=partial.split('\n');partial=lines.pop().slice(-2000);
+             for(const line of lines){
+              if(/not ok|✖|SyntaxError|ERR_[A-Z]|^npm error|failureType:|^# (?:Error|TypeError)/.test(line))capture=16;
+              if(capture>0){failures=(failures+line+'\n').slice(-6000);capture--;}
+             }
+            };child.stdout.on('data',append);child.stderr.on('data',append);
             const timer=setTimeout(()=>{timedOut=true;child.kill('SIGKILL');},timeoutMs);
             child.on('error',()=>{clearTimeout(timer);resolvePromise({exitCode:127,report:'PROCESS_UNAVAILABLE'});});
-            child.on('close',code=>{clearTimeout(timer);resolvePromise({exitCode:timedOut?124:code??125,report:log});});
+            child.on('close',code=>{clearTimeout(timer);resolvePromise({exitCode:timedOut?124:code??125,report:(failures?'Failure excerpts:\n'+failures+'\nFinal output:\n':'')+log});});
            });
           }
           async function safeWrite(root,path,content){
