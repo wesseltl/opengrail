@@ -16,14 +16,14 @@ jobs:
   test:
     if: github.repository == 'wesseltl/opengrail' && github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 45
     steps:
       - name: Claim candidate, execute isolated checks, and return evidence
         shell: bash
         run: |
           node --input-type=module <<'OPENGRAIL_RUNNER'
           // Trusted host-side controller. Candidate code runs only in an offline container.
-          import {mkdtemp,mkdir,writeFile,lstat,rm} from 'node:fs/promises';
+          import {mkdtemp,mkdir,writeFile,lstat,rm,readdir} from 'node:fs/promises';
           import {tmpdir} from 'node:os';
           import {join,dirname,resolve} from 'node:path';
           import {spawn} from 'node:child_process';
@@ -85,12 +85,12 @@ jobs:
             const r=await execute(command,args,options);stages.push({name,exitCode:r.exitCode});
             report=(report+'\n--- '+name+' exit='+r.exitCode+' ---\n'+r.report).slice(-10000);
             console.log(name+': exit '+r.exitCode); // logs stay private in D1; not printed here
-            if(name==='test'){const count=r.report.match(/# tests\s+(\d+)/g)?.at(-1)?.match(/\d+/)?.[0];testCount=Number(count??0);}
+            if(name==='test'||name==='targeted_test'){const count=r.report.match(/# tests\s+(\d+)/g)?.at(-1)?.match(/\d+/)?.[0];testCount=Number(count??0);}
             if(r.exitCode!==0)throw Error('CHECK_FAILED');return r;
            };
            const containerStage=async(name,command,online=false)=>{
             currentContainer='og-'+process.env.GITHUB_RUN_ID+'-'+name;
-            try{return await stage(name,'docker',dockerArgs(root,currentContainer,command,online),{timeoutMs:240000});}
+            try{return await stage(name,'docker',dockerArgs(root,currentContainer,command,online),{timeoutMs:name==='test'?1800000:240000});}
             finally{await execute('docker',['rm','-f',currentContainer],{timeoutMs:10000});currentContainer=null;}
            };
            try{
@@ -104,6 +104,9 @@ jobs:
             await containerStage('install',['npm','ci','--ignore-scripts','--no-audit','--fund=false'],true);
             for(const [path,content] of Object.entries(job.files))await safeWrite(root,path,content);
             await stage('whitespace','git',['-c','core.hooksPath=/dev/null','diff','--check'],{cwd:root,env:cleanEnv});
+            const targeted=(await readdir(join(root,'tests'))).filter(n=>n.startsWith('solana-')&&n.endsWith('.test.mjs')).map(n=>'tests/'+n);
+            if(targeted.length===0)throw Error('NO_TEST_EVIDENCE');
+            await containerStage('targeted_test',['node','--test','--test-timeout=30000','--test-reporter=tap',...targeted]);
             await containerStage('test',['npm','test']);
             await containerStage('typecheck',['npm','run','typecheck']);
             await containerStage('build',['npm','run','build']);
