@@ -123,6 +123,8 @@ jobs:
             if(currentContainer)await execute('docker',['rm','-f',currentContainer],{timeoutMs:10000});
             const outcome=await api('/v1/ci/result',{id:job.id,lease:job.lease,status:passed?'passed':'failed',stages,testCount,report});
             console.log('Recorded automated test result: '+outcome.state+'. Experimental baseline promoted: '+Boolean(outcome.promoted));
+            const next=await api('/v1/ci/develop',{});
+            console.log('Development continuation: '+next.status);
             await rm(scratch,{recursive:true,force:true});
            }
           }
