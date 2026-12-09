@@ -117,8 +117,9 @@ jobs:
             await stage('whitespace','git',['-c','core.hooksPath=/dev/null','diff','--check'],{cwd:root,env:cleanEnv});
             const targeted=(await readdir(join(root,'tests'))).filter(n=>n.startsWith('solana-')&&n.endsWith('.test.mjs')).map(n=>'tests/'+n);
             if(targeted.length===0)throw Error('NO_TEST_EVIDENCE');
-            await containerStage('targeted_test',['node','--test','--test-timeout=30000','--test-reporter=tap',...targeted]);
-            await containerStage('test',['npm','test']);
+            await containerStage('targeted_test',['node','--test','--test-concurrency=2','--test-timeout=30000','--test-reporter=tap',...targeted]);
+            const fullTests=(await readdir(join(root,'tests'))).filter(n=>n.endsWith('.test.mjs')).map(n=>'tests/'+n);
+          await containerStage('test',['node','--test','--test-concurrency=2','--test-timeout=60000','--test-reporter=tap',...fullTests]);
             await containerStage('typecheck',['npm','run','typecheck']);
             await containerStage('build',['npm','run','build']);
             if(testCount<1)throw Error('NO_TEST_EVIDENCE');passed=true;
