@@ -39,9 +39,9 @@ jobs:
            if(Buffer.byteLength(JSON.stringify(job.files))>1000000)throw Error('INVALID_FILES');return job;
           }
           export function dockerArgs(root,name,command,online=false){
-           return ['run','--rm','--name',name,'--network',online?'bridge':'none','--read-only','--cap-drop=ALL','--security-opt=no-new-privileges',
+           return ['run','--init','--rm','--name',name,'--network',online?'bridge':'none','--read-only','--cap-drop=ALL','--security-opt=no-new-privileges',
            '--cpus=2','--memory=2g','--pids-limit=256','--ulimit','fsize=209715200','--user',String(process.getuid?.()??1000)+':'+String(process.getgid?.()??1000),
-           '--tmpfs','/tmp:rw,nosuid,size=512m,mode=1777','--env','HOME=/tmp','--env','NODE_OPTIONS=--max-old-space-size=1536',
+           '--tmpfs','/tmp:rw,nosuid,size=512m,mode=1777','--env','GOMAXPROCS=2','--env','UV_THREADPOOL_SIZE=2','--env','HOME=/tmp','--env','NODE_OPTIONS=--max-old-space-size=1536',
            '--mount','type=bind,src='+root+',dst=/work','--workdir','/work',IMAGE,...command];
           }
           async function token(){
@@ -63,7 +63,7 @@ jobs:
              const lines=partial.split('\n');partial=lines.pop().slice(-2000);
              for(const line of lines){
               if(/not ok|✖|SyntaxError|ERR_[A-Z]|^npm error|failureType:|^# (?:Error|TypeError)/.test(line))capture=16;
-              if(capture>0){failures=(failures+line+'\n').slice(-6000);capture--;}
+              if(capture>0){failures=(failures+line+'\n').slice(0,6000);capture--;}
              }
             };child.stdout.on('data',append);child.stderr.on('data',append);
             const timer=setTimeout(()=>{timedOut=true;child.kill('SIGKILL');},timeoutMs);
