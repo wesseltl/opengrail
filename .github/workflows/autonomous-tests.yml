@@ -1,0 +1,123 @@
+name: OpenGrail autonomous isolated tests
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/autonomous-tests.yml']
+  schedule:
+    - cron: '52 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: opengrail-isolated-tests
+  cancel-in-progress: false
+jobs:
+  test:
+    if: github.repository == 'wesseltl/opengrail' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - name: Claim candidate, execute isolated checks, and return evidence
+        shell: bash
+        run: |
+          node --input-type=module <<'OPENGRAIL_RUNNER'
+          // Trusted host-side controller. Candidate code runs only in an offline container.
+          import {mkdtemp,mkdir,writeFile,lstat,rm} from 'node:fs/promises';
+          import {tmpdir} from 'node:os';
+          import {join,dirname,resolve} from 'node:path';
+          import {spawn} from 'node:child_process';
+          
+          const ORIGIN='https://opengrail-memecoin-autonomy.opengrail-paper-lab.workers.dev';
+          const PIN='4650c4464a73fac55813a7dbf18b9c6bece7c0f0';
+          const IMAGE='node:24-bookworm';
+          const ALLOWED=new Set(['scripts/solana-paper-fee-cap-report.mjs','scripts/solana-paper-fee-cap-request.mjs','scripts/solana-paper-rpc-cost-collector.mjs','scripts/solana-paper-fee-cap-replay.mjs','scripts/solana-paper-rpc-cost-evidence.mjs']);
+          export function validateJob(job){
+           if(!job||!/^developer:\d+$/.test(job.id)||!/^[-a-f0-9]{36}$/.test(job.lease)||job.sourcePin!==PIN||!Number.isSafeInteger(job.baseRevision)||job.baseRevision<0)throw Error('INVALID_JOB');
+           if(!job.files||Array.isArray(job.files)||Object.keys(job.files).length>600)throw Error('INVALID_FILES');
+           for(const [path,content] of Object.entries(job.files))if(!(ALLOWED.has(path)||/^tests\/solana-autonomous-[a-z0-9-]{1,60}\.test\.mjs$/.test(path))||typeof content!=='string'||content.length>40000)throw Error('INVALID_FILES');
+           if(Buffer.byteLength(JSON.stringify(job.files))>1000000)throw Error('INVALID_FILES');return job;
+          }
+          export function dockerArgs(root,name,command,online=false){
+           return ['run','--rm','--name',name,'--network',online?'bridge':'none','--read-only','--cap-drop=ALL','--security-opt=no-new-privileges',
+           '--cpus=2','--memory=2g','--pids-limit=256','--ulimit','fsize=209715200','--user',String(process.getuid?.()??1000)+':'+String(process.getgid?.()??1000),
+           '--tmpfs','/tmp:rw,nosuid,size=512m,mode=1777','--env','HOME=/tmp','--env','NODE_OPTIONS=--max-old-space-size=1536',
+           '--mount','type=bind,src='+root+',dst=/work','--workdir','/work',IMAGE,...command];
+          }
+          async function token(){
+           const u=new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);u.searchParams.set('audience','opengrail-tests');
+           const r=await fetch(u,{headers:{Authorization:'Bearer '+process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN},signal:AbortSignal.timeout(15000)});
+           if(!r.ok)throw Error('OIDC_UNAVAILABLE');const d=await r.json();if(typeof d.value!=='string')throw Error('OIDC_UNAVAILABLE');return d.value;
+          }
+          async function api(path,body){
+           // Refresh short-lived identity; never put tokens in logs, files, artifacts, or URLs.
+           const jwt=await token();
+           const r=await fetch(ORIGIN+path,{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+jwt,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(45000)});
+           if(!r.ok)throw Error('CONTROL_API_'+r.status);return r.json();
+          }
+          export async function execute(command,args,{cwd,timeoutMs=180000,env}={}){
+           return new Promise(resolvePromise=>{
+            const child=spawn(command,args,{cwd,env:env??process.env,stdio:['ignore','pipe','pipe']});let log='',timedOut=false;
+            const append=b=>{log=(log+b.toString()).slice(-10000);};child.stdout.on('data',append);child.stderr.on('data',append);
+            const timer=setTimeout(()=>{timedOut=true;child.kill('SIGKILL');},timeoutMs);
+            child.on('error',()=>{clearTimeout(timer);resolvePromise({exitCode:127,report:'PROCESS_UNAVAILABLE'});});
+            child.on('close',code=>{clearTimeout(timer);resolvePromise({exitCode:timedOut?124:code??125,report:log});});
+           });
+          }
+          async function safeWrite(root,path,content){
+           const full=resolve(root,path);if(!full.startsWith(root+'/'))throw Error('PATH');
+           let current=root;for(const part of path.split('/').slice(0,-1)){current=join(current,part);const s=await lstat(current);if(!s.isDirectory()||s.isSymbolicLink())throw Error('PATH');}
+           try{const s=await lstat(full);if(s.isSymbolicLink()||!s.isFile())throw Error('PATH');}catch(e){if(e.code!=='ENOENT')throw e;}
+           await writeFile(full,content,{mode:0o600});
+          }
+          export async function main(){
+           if(process.env.GITHUB_REPOSITORY!=='wesseltl/opengrail'||process.env.GITHUB_REF!=='refs/heads/main')throw Error('REPOSITORY');
+           let claimed;
+           for(let attempt=0;attempt<6;attempt++){
+            try{claimed=await api('/v1/ci/claim',{});break;}
+            catch(e){if(e.message!=='CONTROL_API_401'||attempt===5)throw e;await new Promise(r=>setTimeout(r,10000));}
+           }
+           if(!claimed.job){console.log('No queued development tests.');return;}
+           const job=validateJob(claimed.job),scratch=await mkdtemp(join(tmpdir(),'opengrail-tests-')),root=join(scratch,'source');
+           const stages=[];let report='',testCount=0,passed=false,currentContainer=null;
+           const cleanEnv={PATH:process.env.PATH,HOME:scratch,LANG:'C.UTF-8',GIT_CONFIG_NOSYSTEM:'1',GIT_TERMINAL_PROMPT:'0'};
+           const stage=async(name,command,args,options={})=>{
+            const r=await execute(command,args,options);stages.push({name,exitCode:r.exitCode});
+            report=(report+'\n--- '+name+' exit='+r.exitCode+' ---\n'+r.report).slice(-10000);
+            console.log(name+': exit '+r.exitCode); // logs stay private in D1; not printed here
+            if(name==='test'){const count=r.report.match(/# tests\s+(\d+)/g)?.at(-1)?.match(/\d+/)?.[0];testCount=Number(count??0);}
+            if(r.exitCode!==0)throw Error('CHECK_FAILED');return r;
+           };
+           const containerStage=async(name,command,online=false)=>{
+            currentContainer='og-'+process.env.GITHUB_RUN_ID+'-'+name;
+            try{return await stage(name,'docker',dockerArgs(root,currentContainer,command,online),{timeoutMs:240000});}
+            finally{await execute('docker',['rm','-f',currentContainer],{timeoutMs:10000});currentContainer=null;}
+           };
+           try{
+            await mkdir(root);
+            for(const args of [['init',root],['-C',root,'remote','add','origin','https://github.com/wesseltl/opengrail.git'],['-C',root,'-c','core.hooksPath=/dev/null','fetch','--depth=1','origin',PIN],['-C',root,'-c','core.hooksPath=/dev/null','checkout','--detach','FETCH_HEAD']]){
+             const r=await execute('git',args,{env:cleanEnv,timeoutMs:90000});if(r.exitCode!==0)throw Error('SOURCE_PREPARATION');
+            }
+            await stage('image','docker',['pull',IMAGE],{timeoutMs:180000});
+            // Only immutable original manifests exist during network-enabled installation.
+            // No lifecycle scripts run. Candidate code is written after this stage.
+            await containerStage('install',['npm','ci','--ignore-scripts','--no-audit','--fund=false'],true);
+            for(const [path,content] of Object.entries(job.files))await safeWrite(root,path,content);
+            await stage('whitespace','git',['-c','core.hooksPath=/dev/null','diff','--check'],{cwd:root,env:cleanEnv});
+            await containerStage('test',['npm','test']);
+            await containerStage('typecheck',['npm','run','typecheck']);
+            await containerStage('build',['npm','run','build']);
+            if(testCount<1)throw Error('NO_TEST_EVIDENCE');passed=true;
+           }catch(e){report=(report+'\nController outcome: '+(['CHECK_FAILED','SOURCE_PREPARATION','NO_TEST_EVIDENCE','PATH'].includes(e.message)?e.message:'RUNNER_ERROR')).slice(-10000);}
+           finally{
+            if(currentContainer)await execute('docker',['rm','-f',currentContainer],{timeoutMs:10000});
+            const outcome=await api('/v1/ci/result',{id:job.id,lease:job.lease,status:passed?'passed':'failed',stages,testCount,report});
+            console.log('Recorded automated test result: '+outcome.state+'. Experimental baseline promoted: '+Boolean(outcome.promoted));
+            await rm(scratch,{recursive:true,force:true});
+           }
+          }
+          if(process.argv[1]&&import.meta.url.endsWith('/'+process.argv[1].split('/').pop()))await main();
+          
+          
+          await main();
+          OPENGRAIL_RUNNER
