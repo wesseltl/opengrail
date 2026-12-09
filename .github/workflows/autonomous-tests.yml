@@ -31,7 +31,7 @@ jobs:
           const ORIGIN='https://opengrail-memecoin-autonomy.opengrail-paper-lab.workers.dev';
           const PIN='4650c4464a73fac55813a7dbf18b9c6bece7c0f0';
           const IMAGE='node:24-bookworm';
-          const ALLOWED=new Set(['scripts/solana-paper-fee-cap-report.mjs','scripts/solana-paper-fee-cap-request.mjs','scripts/solana-paper-rpc-cost-collector.mjs','scripts/solana-paper-fee-cap-replay.mjs','scripts/solana-paper-rpc-cost-evidence.mjs']);
+          const ALLOWED=new Set(['scripts/solana-paper-fee-cap-report.mjs','scripts/solana-paper-fee-cap-request.mjs','scripts/solana-paper-rpc-cost-collector.mjs','scripts/solana-paper-fee-cap-replay.mjs','scripts/solana-paper-rpc-cost-evidence.mjs','scripts/solana-paper-account-tick.mjs','tests/solana-paper-account-tick.test.mjs']);
           export function validateJob(job){
            if(!job||!/^developer:\d+$/.test(job.id)||!/^[-a-f0-9]{36}$/.test(job.lease)||job.sourcePin!==PIN||!Number.isSafeInteger(job.baseRevision)||job.baseRevision<0)throw Error('INVALID_JOB');
            if(!job.files||Array.isArray(job.files)||Object.keys(job.files).length>600)throw Error('INVALID_FILES');
@@ -84,7 +84,11 @@ jobs:
             try{claimed=await api('/v1/ci/claim',{});break;}
             catch(e){if(e.message!=='CONTROL_API_401'||attempt===5)throw e;await new Promise(r=>setTimeout(r,10000));}
            }
-           if(!claimed.job){console.log('No queued development tests.');return;}
+           if(!claimed.job){
+            const development=await api('/v1/ci/develop',{});
+            if(development.status==='test_queued')claimed=await api('/v1/ci/claim',{});
+            if(!claimed.job){console.log('No queued development tests; developer status: '+development.status);return;}
+           }
            const job=validateJob(claimed.job),scratch=await mkdtemp(join(tmpdir(),'opengrail-tests-')),root=join(scratch,'source');
            const stages=[];let report='',testCount=0,passed=false,currentContainer=null;
            const cleanEnv={PATH:process.env.PATH,HOME:scratch,LANG:'C.UTF-8',GIT_CONFIG_NOSYSTEM:'1',GIT_TERMINAL_PROMPT:'0'};
